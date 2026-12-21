@@ -4,6 +4,10 @@ use serde_json::Value;
 use std::path::Path;
 
 impl EffectiveConfig {
+    pub fn branch_severity(&self) -> Severity {
+        severity(&self.value()["validation"]["branchName"])
+    }
+
     pub fn commit_policy(&self) -> Result<Policy, ConfigError> {
         let value = self.value();
         let commit = &value["commits"];

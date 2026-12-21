@@ -35,6 +35,16 @@ Run `arlott commit --preview --type feat --scope cli --subject "validate commit 
 
 The Conventional and custom presets accept a header marker or a breaking trailer. A stricter project can require both forms for a breaking commit. The Angular-style preset adds type, body and summary checks. The Gitmoji preset takes a Unicode intention or shortcode and uses breaking trailers. [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), [Angular guidelines](https://github.com/angular/angular/blob/main/contributing-docs/commit-message-guidelines.md), [Gitmoji specification](https://gitmoji.dev/specification)
 
+## History and review checks
+
+`arlott validate history --base BASE --head HEAD --json` resolves both revisions to full object IDs and checks the commits reachable from HEAD outside BASE. Use `--require-ancestor` when BASE is the previous revision of a push. Use `--forbid-from REF` to add a separate incoming-ancestry check against a pinned revision. JSON reports an empty range independently of rule failures and identifies the commit for each finding.
+
+Current history validation requires a complete local checkout. Shallow history, unavailable or ambiguous revisions and unreachable previous revisions return blocked status. The command uses local objects and the caller can supply a complete authorized clone.
+
+Validate supplied review metadata offline with `arlott validate pr --source feature/api --target develop --title "feat: add API checks"`. Set the expected target under `merge.feature.target` or pass `--expected-target` from trusted policy. Use `--action` to select a different route and `--body-file` to include the review body. The source rule, target rule and message rules are evaluated independently.
+
+Pass `--trusted POLICY.yaml` from a protected source to enforce its mandatory settings and apply its narrowly scoped exceptions. The result lists applied exceptions and any remaining findings.
+
 ## Stable output v1
 
 ```json

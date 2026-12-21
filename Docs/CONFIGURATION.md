@@ -71,6 +71,21 @@ The `commits` section selects `conventional`, `angular`, `gitmoji` or `custom`. 
 
 With `inferScope: true`, a template preview can use the common top-level directory of all staged paths. Mixed directories and root-level files leave scope for explicit selection.
 
+## Trusted exceptions
+
+An exception is scoped to one `ruleId`, one `context` and one exact `subject`. The history subject is a full commit object ID. The review subject is the recorded source branch. Each exception includes a reason and an ISO 8601 expiry timestamp with an offset.
+
+```yaml
+exceptions:
+  - ruleId: branch.name
+    context: review
+    subject: Legacy
+    reason: Existing branch named before the naming policy
+    expiresAt: '2099-01-01T00:00:00Z'
+```
+
+Exceptions are taken from the independently supplied trusted policy. Only specific message and source naming rules are waivable. Review target, ref syntax, input encoding and complete history remain mandatory for those checks.
+
 ## Extension sections
 
 | Path | Contract |

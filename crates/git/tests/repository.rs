@@ -194,3 +194,30 @@ async fn rejects_missing_objects_and_guarded_mutations_recheck_state() {
     std::fs::remove_file(fixture.repository.join(path)).expect("remove fixture object");
     assert!(git.inspect(&fixture.repository, &cancel).await.is_err());
 }
+
+#[tokio::test]
+async fn history_reads_the_same_raw_empty_and_nonempty_messages_with_reftable() {
+    for options in [&[][..], &["--ref-format=reftable"][..]] {
+        let fixture = Fixture::new(options);
+        let base = fixture.commit();
+        fixture.run(&["commit", "--allow-empty", "--allow-empty-message", "-m", ""]);
+        let empty = fixture.run(&["rev-parse", "HEAD"]);
+        fixture.run(&["commit", "--allow-empty", "-m", "fix: preserve ü"]);
+        let head = fixture.run(&["rev-parse", "HEAD"]);
+        let git = Git::default();
+        let cancel = CancellationToken::new();
+        let location = git
+            .discover(&fixture.repository, &cancel)
+            .await
+            .expect("open fixture");
+        let range = git
+            .history(&location, &base, &head, true, &[], &cancel)
+            .await
+            .expect("read range");
+        assert_eq!(range.commits.len(), 2);
+        assert_eq!(range.commits[0].id.as_str(), empty);
+        assert!(range.commits[0].message.is_empty());
+        assert_eq!(range.commits[1].id.as_str(), head);
+        assert_eq!(range.commits[1].message, "fix: preserve ü\n".as_bytes());
+    }
+}

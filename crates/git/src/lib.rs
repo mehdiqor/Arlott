@@ -1,5 +1,6 @@
 //! Read-only repository inspection and guarded Git mutations.
 
+mod history;
 mod process;
 mod snapshot;
 
@@ -26,6 +27,8 @@ pub enum GitError {
     ObjectRead(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("repository state changed during the operation")]
     Changed,
+    #[error("the required history is incomplete: {0}")]
+    IncompleteHistory(&'static str),
     #[error("a branch mutation requires an existing commit")]
     Unborn,
 }

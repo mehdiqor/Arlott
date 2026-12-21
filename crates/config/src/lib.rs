@@ -1,8 +1,11 @@
 //! Bounded configuration readers and versioned, offline policy validation.
 
 mod commit;
+mod exceptions;
 mod parse;
 mod rules;
+
+pub use exceptions::time_now;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -223,6 +226,7 @@ pub fn resolve(
     let mut effective = sources;
     merge(&mut model, &raw, "", &provenance, &mut effective);
     rules::validate(&model, &effective, &document.path)?;
+    exceptions::parse(&model, &effective, &document.path)?;
     if let Some(pattern) = model
         .pointer("/commits/issuePattern")
         .and_then(Value::as_str)

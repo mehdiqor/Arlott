@@ -1,5 +1,6 @@
 mod commit;
 mod config;
+mod history;
 mod output;
 
 use arlott_application::inspection;
@@ -51,6 +52,10 @@ enum Check {
     Branch { name: Option<String> },
     /// Validate a commit message file.
     Commit(commit::Validate),
+    /// Validate the commits in a pinned range.
+    History(history::History),
+    /// Validate supplied pull request text and branch metadata offline.
+    Pr(history::PullRequest),
 }
 
 impl Command {
@@ -66,6 +71,12 @@ impl Command {
             Self::Validate {
                 check: Check::Commit(_),
             } => "validate commit",
+            Self::Validate {
+                check: Check::History(_),
+            } => "validate history",
+            Self::Validate {
+                check: Check::Pr(_),
+            } => "validate pr",
         }
     }
 }
@@ -152,6 +163,12 @@ async fn execute(
         Command::Validate {
             check: Check::Commit(options),
         } => return commit::validate(options, &directory, &git, cancel).await,
+        Command::Validate {
+            check: Check::History(options),
+        } => return history::range(options, &directory, &git, cancel).await,
+        Command::Validate {
+            check: Check::Pr(options),
+        } => return history::review(options, &directory, &git, cancel).await,
         Command::Status => inspection::status(&reader, &directory)
             .await
             .map(Report::Status),

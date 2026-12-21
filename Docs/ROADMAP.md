@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **5 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T06 · R05 is verified locally. |
-| Next ready | T07 · History, review text and exceptions. T08 · Workflow profiles, T09 · Trust manifest and T33 · Desktop shell are also ready. |
+| Implementation | **6 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T07 · R02 and R05 is verified locally. |
+| Next ready | T08 · Workflow profiles and guarded plans. T09 · Trust manifest and T33 · Desktop shell are also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T06 passed commit parser, policy and template preview checks. [The message policy note](knowledge/commit-message-policy.md) records the breaking syntax and index protection. |
+| Latest update | T07 passed pinned history and review fixtures, including shallow and divergent graphs and narrowly scoped exceptions. [History](knowledge/git-shallow-history.md) · [review exceptions](knowledge/review-exception-boundaries.md). |
 
 ## Project preparation
 

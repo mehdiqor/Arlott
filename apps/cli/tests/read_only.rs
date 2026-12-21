@@ -594,3 +594,355 @@ fn previews_a_commit_from_staged_scope_without_mutating_the_checkout() {
         "invocation.invalid"
     );
 }
+
+#[test]
+fn history_preserves_empty_commit_messages_and_distinguishes_an_empty_range() {
+    let (checkout, base) = detached();
+    let root = checkout.path();
+    let empty_at_start = empty_commit(root);
+    let mixed = "fix(cli): تغییر قرارداد\r\n\r\nExplain the message across lines.\r\n";
+    fs::write(root.join("message.txt"), mixed).expect("write CRLF message");
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "--cleanup=verbatim",
+            "-F",
+            "message.txt",
+        ],
+    );
+    let valid = git(root, &["rev-parse", "HEAD"]);
+    let empty_in_middle = empty_commit(root);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat: continue the fixture",
+        ],
+    );
+    let empty_at_end = empty_commit(root);
+    let empty = json(
+        &arlott(
+            root,
+            &[
+                "validate", "history", "--base", &base, "--head", &base, "--json",
+            ],
+            false,
+        ),
+        0,
+    );
+    assert_eq!(empty["data"]["emptyRange"], true);
+    assert_eq!(empty["data"]["commitsChecked"], 0);
+
+    for (head, expected) in [
+        (empty_at_start.as_str(), vec![&empty_at_start]),
+        (valid.as_str(), vec![&empty_at_start]),
+        (
+            empty_at_end.as_str(),
+            vec![&empty_at_start, &empty_in_middle, &empty_at_end],
+        ),
+    ] {
+        let result = arlott(
+            root,
+            &[
+                "validate", "history", "--base", &base, "--head", head, "--json",
+            ],
+            false,
+        );
+        let data = json(&result, 1);
+        assert_eq!(data["data"]["emptyRange"], false);
+        let findings = data["findings"].as_array().expect("commit findings");
+        assert_eq!(findings.len(), expected.len());
+        for (finding, commit) in findings.iter().zip(expected) {
+            assert_eq!(finding["ruleId"], "commit.empty");
+            assert_eq!(finding["commit"], commit.as_str());
+        }
+    }
+}
+
+fn empty_commit(root: &Path) -> String {
+    git(
+        root,
+        &["commit", "--allow-empty", "--allow-empty-message", "-m", ""],
+    );
+    git(root, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn history_fails_closed_for_shallow_missing_zero_and_unreachable_push_bases() {
+    let (checkout, base) = detached();
+    let root = checkout.path();
+    let invalid = empty_commit(root);
+    git(root, &["commit", "--allow-empty", "-m", "feat: valid tip"]);
+    git(root, &["branch", "fixture"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let shallow_host = tempfile::tempdir().expect("shallow root");
+    let checkout_path = root.to_str().expect("fixture path");
+    git(
+        shallow_host.path(),
+        &[
+            "clone",
+            "--depth=1",
+            "--no-local",
+            "--branch",
+            "fixture",
+            checkout_path,
+            "shallow",
+        ],
+    );
+    let shallow = shallow_host.path().join("shallow");
+
+    let args = [
+        "validate",
+        "history",
+        "--base",
+        &base,
+        "--head",
+        &head,
+        "--require-ancestor",
+        "--json",
+    ];
+    let data = json(&arlott(root, &args, false), 1);
+    assert_eq!(data["findings"][0]["commit"], invalid);
+    let blocked = json(&arlott(&shallow, &args, false), 4);
+    assert_eq!(blocked["diagnostics"][0]["key"], "history.incomplete");
+    assert!(
+        blocked["diagnostics"][0]["message"]
+            .as_str()
+            .expect("diagnostic text")
+            .contains("shallow")
+    );
+    git(root, &["checkout", "--detach", &base]);
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "fix: divergent previous"],
+    );
+    let divergent = git(root, &["rev-parse", "HEAD"]);
+    for invalid_base in [
+        "0000000000000000000000000000000000000000",
+        "refs/heads/missing",
+        &divergent,
+    ] {
+        let blocked = json(
+            &arlott(
+                root,
+                &[
+                    "validate",
+                    "history",
+                    "--base",
+                    invalid_base,
+                    "--head",
+                    &head,
+                    "--require-ancestor",
+                    "--json",
+                ],
+                false,
+            ),
+            4,
+        );
+        assert_eq!(blocked["diagnostics"][0]["key"], "history.incomplete");
+    }
+}
+
+#[test]
+fn history_flags_only_forbidden_commits_outside_the_intended_base() {
+    let (checkout, shared) = detached();
+    let root = checkout.path();
+    git(root, &["checkout", "-b", "intended", &shared]);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat: advance intended branch",
+        ],
+    );
+    let intended = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-b", "forbidden", &shared]);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat: advance unrelated branch",
+        ],
+    );
+    let forbidden = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-b", "feature", &intended]);
+    git(
+        root,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "feat: merge histories",
+            &forbidden,
+        ],
+    );
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let valid = arlott(
+        root,
+        &[
+            "validate",
+            "history",
+            "--base",
+            &intended,
+            "--head",
+            &head,
+            "--forbid-from",
+            &shared,
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(json(&valid, 0)["data"]["commitsChecked"], 2);
+    let invalid = arlott(
+        root,
+        &[
+            "validate",
+            "history",
+            "--base",
+            &intended,
+            "--head",
+            &head,
+            "--forbid-from",
+            &forbidden,
+            "--json",
+        ],
+        false,
+    );
+    let data = json(&invalid, 1);
+    assert_eq!(data["findings"][0]["ruleId"], "history.forbidden_ancestry");
+    assert_eq!(data["findings"][0]["commit"], forbidden);
+}
+
+#[test]
+fn review_target_and_title_survive_an_exact_trusted_source_exception() {
+    let root = tempfile::tempdir().expect("disposable policy directory");
+    let directory = root.path();
+    let standard = "version: 1\nworkflow: {profile: github-flow, production: stable}\nmerge:\n  feature: {target: stable, mode: pull-request, strategy: squash}\n";
+    fs::write(directory.join("project.yaml"), standard).expect("project config");
+    let exception = "exceptions:\n  - {ruleId: branch.name, context: review, subject: Legacy, reason: 'Existing team branch', expiresAt: '2099-01-01T00:00:00Z'}\n";
+    fs::write(
+        directory.join("trusted.yaml"),
+        format!("{standard}{exception}"),
+    )
+    .expect("trusted config");
+    let rule_ids = |output: &Output| {
+        json(output, 1)["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .map(|finding| finding["ruleId"].as_str().expect("rule ID").to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let trusted = [
+        "validate",
+        "pr",
+        "--source",
+        "Legacy",
+        "--target",
+        "wrong",
+        "--title",
+        "invalid title",
+        "--config",
+        "project.yaml",
+        "--trusted",
+        "trusted.yaml",
+        "--json",
+    ];
+    let output = arlott(directory, &trusted, true);
+    assert_eq!(rule_ids(&output), ["review.target", "commit.header"]);
+    let checked = json(&output, 1);
+    assert_eq!(checked["data"]["expectedTarget"], "stable");
+    assert_eq!(
+        checked["data"]["appliedExceptions"][0]["ruleId"],
+        "branch.name"
+    );
+
+    let mut other = trusted;
+    other[3] = "Another";
+    assert_eq!(
+        rule_ids(&arlott(directory, &other, true)),
+        ["branch.name", "review.target", "commit.header"]
+    );
+
+    fs::write(
+        directory.join("trusted.yaml"),
+        format!("{standard}{}", exception.replace("2099", "2000")),
+    )
+    .expect("expired exception fixture");
+    assert_eq!(
+        rule_ids(&arlott(directory, &trusted, true)),
+        ["branch.name", "review.target", "commit.header"]
+    );
+
+    fs::write(
+        directory.join("project.yaml"),
+        format!("{standard}validation: {{commitMessage: off}}\n"),
+    )
+    .expect("candidate weakening policy");
+    let candidate = json(&arlott(directory, &trusted, true), 4);
+    assert_eq!(candidate["diagnostics"][0]["key"], "config.protected");
+
+    fs::write(
+        directory.join("project.yaml"),
+        format!("{standard}{exception}"),
+    )
+    .expect("untrusted exception fixture");
+    let local = [
+        "validate",
+        "pr",
+        "--source",
+        "Legacy",
+        "--target",
+        "wrong",
+        "--title",
+        "invalid title",
+        "--config",
+        "project.yaml",
+        "--json",
+    ];
+    assert_eq!(
+        rule_ids(&arlott(directory, &local, true)),
+        ["branch.name", "review.target", "commit.header"]
+    );
+}
+
+#[test]
+fn review_uses_renamed_profile_targets_without_requiring_unrelated_branches() {
+    let root = tempfile::tempdir().expect("disposable metadata directory");
+    let directory = root.path();
+    for (profile, target, extra) in [
+        ("gitflow", "integration", "development: integration, "),
+        ("github-flow", "stable", ""),
+    ] {
+        fs::write(directory.join("project.yaml"), format!(
+            "version: 1\nworkflow: {{{extra}profile: {profile}, production: stable}}\nmerge:\n  feature: {{target: {target}, mode: pull-request, strategy: squash}}\n"
+        )).expect("write renamed policy");
+        let output = arlott(
+            directory,
+            &[
+                "validate",
+                "pr",
+                "--source",
+                "feature/change",
+                "--target",
+                target,
+                "--title",
+                "feat: provide a new flow",
+                "--config",
+                "project.yaml",
+                "--json",
+            ],
+            true,
+        );
+        assert_eq!(json(&output, 0)["data"]["expectedTarget"], target);
+    }
+}

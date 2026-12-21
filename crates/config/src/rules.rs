@@ -280,7 +280,13 @@ pub(crate) fn protect(
             return Err(reject(&path));
         }
     }
-    for path in ["/workflow", "/hooks", "/plugins", "/execution/mode"] {
+    for path in [
+        "/workflow",
+        "/hooks",
+        "/plugins",
+        "/execution/mode",
+        "/exceptions",
+    ] {
         if value.pointer(path) != trusted.pointer(path) {
             return Err(reject(path));
         }

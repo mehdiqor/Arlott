@@ -115,7 +115,9 @@ dependencies = [
 name = "arlott-config"
 version = "0.1.0"
 dependencies = [
+ "arlott-application",
  "arlott-domain",
+ "jiff",
  "jsonschema",
  "serde",
  "serde_json",

@@ -61,6 +61,16 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn incomplete_history(reason: &str) -> Self {
+        Self {
+            exit: 4,
+            key: "history.incomplete",
+            message: format!(
+                "History validation is incomplete because {reason}. Use explicit available revisions and a complete local history."
+            ),
+            details: None,
+        }
+    }
     pub fn config(error: &arlott_config::ConfigError) -> Self {
         use arlott_config::ConfigError;
         let (exit, key, details) = match error {
@@ -107,6 +117,11 @@ pub(super) enum Report {
     Doctor(String),
     Status(RepositorySnapshot),
     Branch(BranchReport),
+    History {
+        command: &'static str,
+        data: Value,
+        findings: Vec<arlott_application::history::ValidationFinding>,
+    },
     Commit {
         command: &'static str,
         data: Value,
@@ -134,6 +149,13 @@ impl Report {
         match self {
             Self::Error { diagnostic, .. } => diagnostic.exit,
             Self::Branch(report) if report.finding.is_some() => 1,
+            Self::History { findings, .. }
+                if findings
+                    .iter()
+                    .any(|entry| entry.finding.severity == Severity::Error) =>
+            {
+                1
+            }
             Self::Commit { findings, .. }
                 if findings
                     .iter()
@@ -182,6 +204,24 @@ impl Report {
                     json!(findings.into_iter().collect::<Vec<_>>()),
                     json!([]),
                 )
+            }
+            Self::History {
+                command,
+                data,
+                findings,
+            } => {
+                let findings: Vec<_> = findings
+                    .iter()
+                    .map(|entry| {
+                        json!({
+                            "ruleId": entry.finding.rule,
+                            "severity": entry.finding.severity.as_str(),
+                            "suggestion": entry.finding.remedy,
+                            "commit": entry.commit.as_ref().map(|commit| commit.as_str()),
+                        })
+                    })
+                    .collect();
+                (Some(*command), data.clone(), json!(findings), json!([]))
             }
             Self::Commit {
                 command,
@@ -275,6 +315,20 @@ impl Report {
                 } else {
                     writeln!(writer, "Branch {:?} passed", report.branch)
                 }
+            }
+            Self::History { data, findings, .. } => {
+                writeln!(writer, "{data:#}")?;
+                for entry in findings {
+                    let id = entry.commit.as_ref().map_or("", |id| id.as_str());
+                    writeln!(
+                        writer,
+                        "{} {} {id} {}",
+                        entry.finding.severity.as_str(),
+                        entry.finding.rule,
+                        entry.finding.remedy
+                    )?;
+                }
+                Ok(())
             }
             Self::Commit { data, findings, .. } => {
                 if let Some(message) = data["message"].as_str() {

@@ -1,6 +1,6 @@
 # A passing tip cannot prove that a range is valid
 
-**Status** · Legacy finding and design decision for R13, T02 and T07
+**Status** · Verified for T07 on macOS ARM64 with Git 2.48.1
 
 ## Context and evidence
 
@@ -10,6 +10,12 @@ A depth-one clone hid an invalid parent during first-push validation. The same e
 
 Establish the required base and head before checking messages. Walk the intended range by object ID and preserve empty messages. A missing base or truncated graph means the required check is incomplete. Report the missing evidence and block approval. An authorized fetch may supply it. Checking only the visible tip would create a false success.
 
-## Verification and revisit
+## Implemented verification
 
-Run the [history fixtures](../TESTING.md) in a disposable full clone and a shallow clone. The shallow run must never accept an incomplete range. With complete history both readers must identify the same offending commit. Revisit when changing first-push policy, event translation or Git backends.
+The [executable fixtures](../../apps/cli/tests/read_only.rs) validate a genuine empty range, empty commit messages at each position, a depth-one clone and zero, missing or unreachable push bases. The adapter resolves full IDs with Git, enumerates the selected range and reads exact raw messages using gitoxide or the reftable CLI path. [Reader parity fixtures](../../crates/git/tests/repository.rs) cover both formats.
+
+T07 conservatively blocks shallow repositories and legacy grafts. It permits a complete divergent range for a target comparison and uses the separate previous-revision constraint for push validation. A forbidden-line check intersects the selected range with commits reachable from the pinned forbidden tip outside the same base. This excludes shared ancestry already in the base.
+
+## Revisit
+
+Run `cargo test --workspace --all-features --locked` for the [history fixtures](../TESTING.md). Revisit when adding authorized fetch, provider event translation or a proof that can establish a complete range inside a shallow repository.

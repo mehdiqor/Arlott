@@ -45,6 +45,21 @@
         "profile"
       ]
     },
+    "exceptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ruleId": {"type": "string", "minLength": 1},
+          "context": {"enum": ["history", "review"]},
+          "subject": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1},
+          "expiresAt": {"type": "string", "minLength": 1}
+        },
+        "required": ["ruleId", "context", "subject", "reason", "expiresAt"]
+      }
+    },
     "validation": {
       "type": "object",
       "properties": {

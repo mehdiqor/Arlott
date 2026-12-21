@@ -45,7 +45,7 @@ pub(super) struct Preview {
 }
 
 #[derive(Args)]
-struct Settings {
+pub(super) struct Settings {
     /// Select a commit policy file.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -104,7 +104,9 @@ pub(super) async fn validate(
     cancel: &CancellationToken,
 ) -> Report {
     let result = async {
-        let policy = policy(&options.settings, directory, git, cancel).await?;
+        let policy = policy(&options.settings, directory, git, cancel)
+            .await?
+            .policy;
         let message = read_message(&options.file)?;
         Ok::<_, Diagnostic>(commit_report("validate commit", &message, &policy, false))
     }
@@ -119,7 +121,9 @@ pub(super) async fn preview(
     cancel: &CancellationToken,
 ) -> Report {
     let result = async {
-        let policy = policy(&options.settings, directory, git, cancel).await?;
+        let policy = policy(&options.settings, directory, git, cancel)
+            .await?
+            .policy;
         if options.scope.is_none() && policy.infer_scope {
             let git_location = git
                 .discover(directory, cancel)
@@ -173,7 +177,7 @@ fn infer_scope(paths: &[Vec<u8>]) -> Option<String> {
         .then(|| first.to_owned())
 }
 
-fn read_message(path: &Path) -> Result<String, Diagnostic> {
+pub(super) fn read_message(path: &Path) -> Result<String, Diagnostic> {
     let failure = || {
         Diagnostic::invocation(format!(
             "Could not read a UTF-8 commit message from {}.",
@@ -195,12 +199,18 @@ fn read_message(path: &Path) -> Result<String, Diagnostic> {
     String::from_utf8(bytes).map_err(|_| failure())
 }
 
-async fn policy(
+pub(super) struct ResolvedPolicy {
+    pub policy: Policy,
+    pub config: Option<arlott_config::EffectiveConfig>,
+    pub exceptions: Vec<arlott_application::history::Exception>,
+}
+
+pub(super) async fn policy(
     settings: &Settings,
     directory: &Path,
     git: &Git,
     cancel: &CancellationToken,
-) -> Result<Policy, Diagnostic> {
+) -> Result<ResolvedPolicy, Diagnostic> {
     let path = match &settings.config {
         Some(path) => Some(path.clone()),
         None => match git.discover(directory, cancel).await {
@@ -223,7 +233,11 @@ async fn policy(
         },
     };
     let Some(path) = path.as_deref().or(settings.trusted.as_deref()) else {
-        return Ok(Policy::default());
+        return Ok(ResolvedPolicy {
+            policy: Policy::default(),
+            config: None,
+            exceptions: Vec::new(),
+        });
     };
     let project = arlott_config::read(path).map_err(|error| Diagnostic::config(&error))?;
     let trusted = settings
@@ -232,13 +246,29 @@ async fn policy(
         .map(arlott_config::read)
         .transpose()
         .map_err(|error| Diagnostic::config(&error))?;
-    arlott_config::resolve(&project, None, &[], trusted.as_ref())
-        .and_then(|config| config.commit_policy())
-        .map_err(|error| Diagnostic::config(&error))
+    let effective = arlott_config::resolve(&project, None, &[], trusted.as_ref())
+        .map_err(|error| Diagnostic::config(&error))?;
+    let policy = effective
+        .commit_policy()
+        .map_err(|error| Diagnostic::config(&error))?;
+    let exceptions = match trusted {
+        Some(trusted) => arlott_config::resolve(&trusted, None, &[], None)
+            .and_then(|config| config.exceptions())
+            .map_err(|error| Diagnostic::config(&error))?,
+        None => Vec::new(),
+    };
+    Ok(ResolvedPolicy {
+        policy,
+        config: Some(effective),
+        exceptions,
+    })
 }
 
-fn git_diagnostic(error: GitError) -> Diagnostic {
-    Diagnostic::inspection(InspectionError::Git(error.into()))
+pub(super) fn git_diagnostic(error: GitError) -> Diagnostic {
+    match error {
+        GitError::IncompleteHistory(reason) => Diagnostic::incomplete_history(reason),
+        _ => Diagnostic::inspection(InspectionError::Git(error.into())),
+    }
 }
 
 fn commit_report(command: &'static str, text: &str, policy: &Policy, preview: bool) -> Report {
