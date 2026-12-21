@@ -49,6 +49,10 @@ Pass `--trusted POLICY.yaml` from a protected source to enforce its mandatory se
 
 `arlott workflow list` shows guarded routes and `arlott workflow plan ACTION --json` previews a route against the selected checkout. Use `--config PATH` to choose another policy, `--target BRANCH` to resolve a branch role and `--remote NAME` when review routing is ambiguous. See [workflow plans](WORKFLOWS.md#read-only-route-plans) for profile and guard details.
 
+## Trust inspection
+
+Use `arlott trust inspect` to preview a content manifest and `trust grant` to save the reviewed digest in the operating system credential store. `trust status` checks the current manifest and `trust revoke` removes its grant. See [trust commands](SECURITY.md#installed-trust-commands) for required manifest inputs.
+
 ## Stable output v1
 
 ```json

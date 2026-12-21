@@ -6,12 +6,12 @@
 
 | Measure | Current state |
 |---|---|
-| Stage | M1 foundation implementation started. |
-| Implementation | **7 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T08 · R02 is verified locally. |
-| Next ready | T09 · Trust manifests and redaction. T25 · Release planning and T33–T34 · Desktop foundations are also ready. |
+| Stage | M3 trust foundations and parallel release planning. |
+| Implementation | **8 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T09 · R11 is verified locally. |
+| Next ready | T25 · Version baselines and changelogs. T33–T34 · Desktop foundations are also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T08 passed the five-profile read-only planning fixtures. M2 task checks pass locally. [Guarded plans](knowledge/guarded-workflow-plans.md). |
+| Latest update | T09 passed content-change, external grant and credential-canary fixtures. [Trust evidence](knowledge/content-bound-trust.md). M2 passed [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50913484059). |
 
 ## Project preparation
 
@@ -25,7 +25,7 @@ Complete each milestone after its tasks and demonstration pass. The parallel tra
 
 - [ ] **Milestone** (Tasks) · Demonstration
 - [ ] **M1 · Foundation** (T01–T04) · Build a read-only path from the terminal to a real Git repository. Prove process failure cannot look like success.
-- [ ] **M2 · Policy and validation** (T05–T08) · Deliver an independently useful offline validator with an identical CI contract.
+- [x] **M2 · Policy and validation** (T05–T08) · Deliver an independently useful offline validator with an identical CI contract.
 - [ ] **M3 · Execution and trust** (T09–T13) · Establish the safety boundary before any automatic writes.
 - [ ] **M4 · Local workflows and extensions** (T14–T17) · Complete a feature and an urgent fix offline with real Git.
 - [ ] **M5 · Review and remote recovery** (T18–T24) · Run protected review workflows across all four providers and two machines.
@@ -48,7 +48,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 - [ ] R08 · Monorepo dependency analysis and safe manifest edits · T26, T27
 - [ ] R09 · Safe, interactive and automated execution with conflict recovery · T11, T15
 - [ ] R10 · Independent hook manager and task runner · T12, T13 · [ownership](knowledge/hook-ownership.md)
-- [ ] R11 · Trust grants, credentials and redaction · T09, T16, T38, T41
+- [ ] R11 · Trust grants, credentials and redaction · T09, T16, T38, T41 · [content-bound trust](knowledge/content-bound-trust.md)
 - [ ] R12 · CLI, TUI and automation contracts · T03, T29
 - [ ] R13 · Hybrid Git engine and snapshot correctness · T02, T34 · [snapshot and fallbacks](knowledge/git-snapshot-observation.md), [history pitfalls](knowledge/git-shallow-history.md)
 - [ ] R14 · Worktree creation, isolation and cleanup · T14

@@ -1212,3 +1212,59 @@ fn direct_trunk_requires_explicit_enablement_and_staged_content() {
         index
     );
 }
+
+#[test]
+fn trust_inspection_binds_files_without_storing_or_printing_environment_credentials() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    fs::write(root.join("fixture.lock"), "first resolved dependency\n")
+        .expect("dependency fixture");
+    let digest = "8".repeat(64);
+    let executable = env!("CARGO_BIN_EXE_arlott");
+    let args = [
+        "trust",
+        "inspect",
+        "--task",
+        "fixture",
+        "--policy-digest",
+        &digest,
+        "--executable",
+        executable,
+        "--dependency",
+        "fixture.lock",
+        "--allow-env",
+        "ARLOTT_TEST_TOKEN",
+        "--json",
+    ];
+    let execute = |extra: &[&str]| {
+        Command::new(executable)
+            .current_dir(root)
+            .env("ARLOTT_TEST_TOKEN", "unique-arlott-fixture-secret")
+            .args(args)
+            .args(extra)
+            .output()
+            .expect("run trust inspection")
+    };
+    let before = execute(&[]);
+    let value = json(&before, 0);
+    let observed = value["data"]["manifest"]["digest"]
+        .as_str()
+        .expect("manifest digest");
+    assert_eq!(
+        value["data"]["manifest"]["environmentNames"],
+        serde_json::json!(["ARLOTT_TEST_TOKEN"])
+    );
+    assert!(!contents(&before.stdout).contains("unique-arlott-fixture-secret"));
+
+    let reject = execute(&["--argument", "unique-arlott-fixture-secret"]);
+    assert_eq!(
+        json(&reject, 2)["diagnostics"][0]["key"],
+        "trust.invalid_manifest"
+    );
+    assert!(!contents(&reject.stderr).contains("unique-arlott-fixture-secret"));
+    assert!(!contents(&reject.stdout).contains("unique-arlott-fixture-secret"));
+
+    fs::write(root.join("fixture.lock"), "second resolved dependency\n").expect("edit dependency");
+    let after = json(&execute(&[]), 0);
+    assert_ne!(after["data"]["manifest"]["digest"], observed);
+}

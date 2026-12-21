@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 arlott-domain.workspace = true
+secrecy.workspace = true

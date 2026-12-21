@@ -2,6 +2,7 @@ mod commit;
 mod config;
 mod history;
 mod output;
+mod trust;
 mod workflow;
 
 use arlott_application::inspection;
@@ -42,6 +43,8 @@ enum Command {
     Commit(commit::Preview),
     /// List and preview guarded workflow transitions.
     Workflow(workflow::Options),
+    /// Inspect and manage content-bound trust grants.
+    Trust(trust::Options),
     /// Run offline checks.
     Validate {
         #[command(subcommand)]
@@ -68,6 +71,7 @@ impl Command {
             Self::Status => "status",
             Self::Commit(_) => "commit",
             Self::Config(options) => options.name(),
+            Self::Trust(options) => options.name(),
             Self::Workflow(options) => options.name(),
             Self::Validate {
                 check: Check::Branch { .. },
@@ -176,6 +180,7 @@ async fn execute(
         Command::Workflow(options) => {
             return workflow::run(options, &directory, &git, cancel).await;
         }
+        Command::Trust(options) => return trust::run(options, &directory, &git, cancel).await,
         Command::Status => inspection::status(&reader, &directory)
             .await
             .map(Report::Status),

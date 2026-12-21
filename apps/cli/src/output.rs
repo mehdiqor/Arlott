@@ -71,6 +71,62 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn security(error: arlott_security::SecurityError) -> Self {
+        use arlott_security::SecurityError;
+        let (exit, key, message) = match error {
+            SecurityError::Cancelled => (
+                130,
+                "operation.cancelled",
+                "The trust operation was cancelled.",
+            ),
+            SecurityError::MissingGrant => (
+                4,
+                "trust.missing_grant",
+                "Inspect the current manifest and grant its exact digest if you approve it.",
+            ),
+            SecurityError::ExpiredGrant => (
+                4,
+                "trust.expired",
+                "Inspect the current manifest before renewing its grant.",
+            ),
+            SecurityError::DigestMismatch | SecurityError::ChangedInput => (
+                4,
+                "trust.changed",
+                "The manifest changed. Inspect the current inputs and review the new digest.",
+            ),
+            SecurityError::StoreUnavailable => (
+                3,
+                "trust.store_unavailable",
+                "Unlock the operating system credential store or use an authorized environment credential for a provider.",
+            ),
+            SecurityError::OutsideWorktree => (
+                4,
+                "trust.path_escape",
+                "Use scripts, dependencies and a working directory within the selected worktree.",
+            ),
+            SecurityError::ReadInput => (
+                4,
+                "trust.unreadable_input",
+                "Use readable regular files within the manifest size limits.",
+            ),
+            SecurityError::InvalidManifest => (
+                2,
+                "trust.invalid_manifest",
+                "Check manifest paths, names and the policy digest. Pass credentials through the protected store or approved environment names.",
+            ),
+            _ => (
+                4,
+                "trust.invalid_entry",
+                "Check the protected entry and its approved destination.",
+            ),
+        };
+        Self {
+            exit,
+            key,
+            message: message.into(),
+            details: None,
+        }
+    }
     pub fn workflow(error: arlott_domain::workflow::Error) -> Self {
         use arlott_domain::workflow::Error;
         let (key, message) = match error {
@@ -172,7 +228,7 @@ pub(super) enum Report {
     Doctor(String),
     Status(RepositorySnapshot),
     Branch(BranchReport),
-    Workflow {
+    Structured {
         command: &'static str,
         data: Value,
     },
@@ -299,7 +355,7 @@ impl Report {
                     .collect();
                 (Some(*command), data.clone(), json!(findings), json!([]))
             }
-            Self::Config { command, data } | Self::Workflow { command, data } => {
+            Self::Config { command, data } | Self::Structured { command, data } => {
                 (Some(*command), data.clone(), json!([]), json!([]))
             }
             Self::Error {
@@ -409,7 +465,9 @@ impl Report {
                 }
                 Ok(())
             }
-            Self::Config { data, .. } | Self::Workflow { data, .. } => writeln!(writer, "{data:#}"),
+            Self::Config { data, .. } | Self::Structured { data, .. } => {
+                writeln!(writer, "{data:#}")
+            }
             Self::Error { .. } => Ok(()),
         }
     }

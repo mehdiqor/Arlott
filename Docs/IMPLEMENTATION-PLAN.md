@@ -34,14 +34,15 @@ Deliver an independently useful offline validator with an identical CI contract.
   - `cargo test --workspace --all-features --locked` passed on macOS ARM64, covering exact ranges, mixed empty messages, reftable parity, shallow and missing revisions, divergent ancestry, renamed targets and trusted exception boundaries. [History evidence](knowledge/git-shallow-history.md) · [Review evidence](knowledge/review-exception-boundaries.md).
 - [x] **T08 · Compile five profiles to guarded actions and render plans.** R02 · Requires T05.
   - Snapshot allowed and rejected routes per profile, including overlapping custom matchers.
-  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Real checkout fixtures cover all five profiles, role conflicts, explicit trunk commits, ambiguous hotfix back-merges, ordered effects and unchanged repository bytes. See [guarded workflow plans](knowledge/guarded-workflow-plans.md).
+  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Real checkout fixtures cover all five profiles, role conflicts, explicit trunk commits, ambiguous hotfix back-merges, ordered effects and unchanged repository bytes. See [guarded workflow plans](knowledge/guarded-workflow-plans.md). [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50913484059) passed on Linux, Windows and macOS.
 
 ## M3 · Execution and trust
 
 Establish the safety boundary before any automatic writes.
 
-- [ ] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
+- [x] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
   - Changing script bytes or dependencies blocks execution. A canary credential never appears in output or storage.
+  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. A protected-store fixture checks expiry, revocation, cancelled grants, changed scripts and dependencies, symlink retargeting, repository replacement and credential canaries. The CLI integration fixture checks actual manifest output. Native broker round-trips remain part of supported-host qualification. [Trust evidence](knowledge/content-bound-trust.md).
 - [ ] **T10 · Create SQLite migrations, journal and compare-and-swap updates.** R16 · Requires T04.
   - Upgrade a populated prior fixture. Crash during a transaction and recover one valid revision.
 - [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.

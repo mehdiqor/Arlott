@@ -11,9 +11,17 @@ Treat repo configuration, fork metadata, remote checkpoints, hooks and plugin ma
 5. On change, expiration or revocation stop affected steps. Reapproval is explicit. Never prompt from a Git hook. Report the exact trust inspection command.
 6. CI obtains protected policy and allowed hashes from a trusted source. Evaluate fork content with minimal permissions and no write credentials. Separate validation from privileged operations, then verify head and actor again before a write.
 
+## Installed trust commands
+
+Run `arlott trust inspect --task NAME --executable PATH --policy-digest DIGEST` in the selected worktree. Use `--argument`, `--script`, `--dependency`, `--working-directory`, `--allow-env` and `--capability` to describe the effect. The policy digest comes from `arlott config validate --json`. Supply the complete set of declared package and script inputs. Resolve executable names from the user's absolute PATH entries or specify a concrete path. Manifest inspection records both requested paths and their resolved identities.
+
+Run `trust grant` with the same inputs, the reviewed `--digest` and an `--expires-in-seconds` value to store the grant. `trust status` recomputes the manifest and checks that grant. `trust revoke --task NAME` removes the scoped record even after resource changes. Use the same `--principal` across operations. The native account's protected store holds the grant digest and expiry. Linux needs an available Secret Service session.
+
+The trust adapter re-observes inputs when checking an external grant. Execution integration must revalidate immediately before effects and use reviewed immutable input copies where possible. Run native processes with access limits appropriate to the declared capability. This work leaves the execution and sandbox integration to T11 and T16.
+
 ## Secrets and destructive actions
 
-Use OS credential facilities or ephemeral CI credentials. Keep tokens out of arguments, URLs, SQLite, remote records, traces, crash reports and JSON findings. Redact provider payloads before logging. Test with unique secret canaries. Scope permissions separately for reading, creating reviews, merging and publishing.
+Use OS credential facilities or ephemeral CI credentials. Bind lookups to the approved HTTPS destination, purpose, principal and repository. An environment credential requires an explicit variable name and destination binding. Keep tokens out of arguments, URLs, SQLite, remote records, traces, crash reports and JSON findings. Redact provider payloads before logging. Test with unique secret canaries. Scope permissions separately for reading, creating reviews, merging and publishing.
 
 Default-deny force pushes, protected branch deletion and history rewrites. Interactive consent cannot bypass server protections. Automated mode requires a specific external grant tied to target and operation. Never use a broad confirmation flag to skip required checks. Dry runs skip repository writes, hook execution, dependency installation and remote mutations. Report unknown evidence instead of fetching implicitly.
 

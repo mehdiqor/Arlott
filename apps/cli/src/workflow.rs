@@ -116,7 +116,7 @@ pub(super) async fn run(
     }
     .await;
     match result {
-        Ok(data) => Report::Workflow { command, data },
+        Ok(data) => Report::Structured { command, data },
         Err(error) => Report::error(Some(command), error),
     }
 }
