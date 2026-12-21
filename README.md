@@ -23,6 +23,8 @@ A developer needs to fix production while a feature is half finished. Arlott sho
 
 ## Contributing
 
+Start with the [live roadmap](Docs/ROADMAP.md), [repository instructions](AGENTS.md) and [knowledge base](Docs/knowledge/README.md).
+
 Open an issue with the workflow you want to improve, the relevant requirement or task ID and an example of the expected result. Use synthetic data and remove credentials and private repository details. Commands throughout the documentation illustrate planned behavior.
 
 ## License

@@ -1,6 +1,6 @@
 # Implementation backlog
 
-Follow task prerequisites across milestones. R IDs link to [requirements](REQUIREMENTS.md) and L IDs to [legacy evidence](LEGACY-ANALYSIS.md). Each checkbox includes its acceptance condition. All items are planned work.
+Follow task prerequisites across milestones. R IDs link to [requirements](REQUIREMENTS.md) and L IDs to [legacy evidence](LEGACY-ANALYSIS.md). Each checkbox includes its acceptance condition. Keep the [live roadmap](ROADMAP.md) in sync with task status and record acceptance evidence beside each completed item. Consult the [knowledge base](knowledge/README.md) before changing an affected module.
 
 ## M1 · Foundation
 

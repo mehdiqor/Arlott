@@ -1,0 +1,15 @@
+# Arlott knowledge base
+
+Start with the affected module or a task ID. Consult the linked evidence before changing behavior. [Roadmap](../ROADMAP.md) tracks work. These notes explain why decisions were made and when to revisit them.
+
+| Area | Note | Status | Related work |
+|---|---|---|---|
+| Git and CI | [Why incomplete history must block a required check](git-shallow-history.md) | Legacy finding and design decision | R13, T02, T07, L03, L07 |
+| Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
+| AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
+
+## Maintaining the index
+
+Copy the [note template](TEMPLATE.md) to a descriptive file name for each new topic. Add a row linking the note, mark its status and connect it to the relevant work. Record an actual observation only when evidence exists. Use **Proposed**, **Design decision**, **Verified** or **Superseded** as appropriate. For a replacement, keep the old link and point readers to the current decision.
+
+Use [the repository instructions](../../AGENTS.md) for the full maintenance process.
