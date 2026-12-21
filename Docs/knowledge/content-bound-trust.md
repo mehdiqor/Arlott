@@ -14,7 +14,7 @@ Record executable and declared dependency bytes, arguments without credentials, 
 
 ## Verification
 
-Run `cargo test --workspace --all-features --locked`. The canary fixture checks known secrets, URL user information and token query values. The CLI fixture verifies that inspection surfaces environment names and redacts credential values. The test store substitutes for the native credential broker, keeping these checks isolated from user credentials. Verify native broker access when qualifying each supported host.
+Run `cargo test --workspace --all-features --locked`. The canary fixture checks known secrets, URL user information and token query values. The CLI fixture verifies that inspection surfaces environment names and redacts credential values. Use bounded fixture inputs. An Ubuntu CI run rejected the debug Arlott binary as a manifest input because it exceeded the file limit. The test store substitutes for the native credential broker, keeping these checks isolated from user credentials. Verify native broker access when qualifying each supported host.
 
 ## Revisit when
 

@@ -1229,7 +1229,7 @@ fn trust_inspection_binds_files_without_storing_or_printing_environment_credenti
         "--policy-digest",
         &digest,
         "--executable",
-        executable,
+        "git",
         "--dependency",
         "fixture.lock",
         "--allow-env",

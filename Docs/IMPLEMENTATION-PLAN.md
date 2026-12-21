@@ -40,9 +40,9 @@ Deliver an independently useful offline validator with an identical CI contract.
 
 Establish the safety boundary before any automatic writes.
 
-- [x] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
+- [ ] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
   - Changing script bytes or dependencies blocks execution. A canary credential never appears in output or storage.
-  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. A protected-store fixture checks expiry, revocation, cancelled grants, changed scripts and dependencies, symlink retargeting, repository replacement and credential canaries. The CLI integration fixture checks actual manifest output. Native broker round-trips remain part of supported-host qualification. [Trust evidence](knowledge/content-bound-trust.md).
+  - Local acceptance checks passed. Linux CI failed because the fixture passed the debug Arlott binary, which exceeded the manifest file limit. A small fixture executable is used for the rerun. A protected-store fixture checks expiry, revocation, cancelled grants, changed scripts and dependencies, symlink retargeting, repository replacement and credential canaries. The CLI integration fixture checks actual manifest output. Native broker round-trips remain part of supported-host qualification. [Trust evidence](knowledge/content-bound-trust.md).
 - [ ] **T10 · Create SQLite migrations, journal and compare-and-swap updates.** R16 · Requires T04.
   - Upgrade a populated prior fixture. Crash during a transaction and recover one valid revision.
 - [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.

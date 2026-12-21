@@ -41,7 +41,13 @@ fn inputs(root: PathBuf) -> ManifestInput {
     fs::create_dir(&repository).expect("fixture repository directory");
     fs::write(root.join("script.sh"), "exit 0\n").expect("script");
     fs::write(root.join("fixture.lock"), "fixture resolved dependency\n").expect("dependency");
-    let executable = std::env::current_exe().expect("test executable");
+    let executable = root.join("fixture-worker");
+    fs::write(&executable, "fixture executable bytes").expect("write executable fixture");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("fixture mode");
+    }
     ManifestInput {
         repository,
         worktree: root,

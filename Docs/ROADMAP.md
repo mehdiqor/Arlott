@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
-| Implementation | **8 / 41** tasks verified · **0 / 20** features accepted |
+| Implementation | **7 / 41** tasks verified · **0 / 20** features accepted |
 | Active development | None. T09 · R11 is verified locally. |
 | Next ready | T25 · Version baselines and changelogs. T33–T34 · Desktop foundations are also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T09 passed content-change, external grant and credential-canary fixtures. [Trust evidence](knowledge/content-bound-trust.md). M2 passed [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50913484059). |
+| Latest update | T09 was reopened after Linux CI exposed an oversized debug executable in the trust fixture. The fixture now uses a small executable and awaits CI rerun. [Trust evidence](knowledge/content-bound-trust.md). |
 
 ## Project preparation
 
