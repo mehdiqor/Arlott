@@ -2,6 +2,17 @@
 
 Discover exactly one of `arlott.yaml` and `arlott.json` at the worktree root. Reject ambiguity. An explicit path is permitted for preview. CI takes mandatory policy from its trusted base revision or a protected configuration, independent of the proposed change.
 
+## Internal commands
+
+- `arlott config validate` discovers the configuration at the selected worktree root. Use `--file PATH` to inspect a particular file outside a worktree.
+- `arlott config show --explain --json` includes the normalized policy digest and winning file, line and column for each setting. Hook arguments and plugin options are redacted in display output.
+- `arlott config validate --trusted BASE.yaml --file CANDIDATE.yaml` checks the candidate against a trusted baseline. The caller supplies the baseline from a protected source. Git event translation is tracked in the history and provider tasks.
+- `arlott config migrate --file legacy.yaml` previews the v0 to v1 field changes for `version` and the legacy `workflow.profile: classic` spelling. It prints the proposed replacements and leaves the original document and comments intact. A supported v1 file yields an empty diff.
+
+Use `--global-preferences PATH` for settings below the project document and repeat `--overlay PATH` for preferences applied above it in argument order. Configured trust still gates execution separately. These commands read UTF-8 files up to 256 KiB and use the [v1 JSON Schema](../crates/config/schema/v1.json) offline for YAML and JSON.
+
+For editor completion, associate `arlott.json` with the schema using the editor's JSON schema associations. In the YAML language server, add `# yaml-language-server: $schema=./crates/config/schema/v1.json` when working from an Arlott source checkout, or point it to the published schema URL. Use the same schema URL for both file types.
+
 ## Equivalent inputs
 
 ```yaml

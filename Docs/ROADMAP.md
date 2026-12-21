@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **3 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | T04 · R04, R06 and R16 is partially verified. Hosted and native qualification remain open. |
-| Next ready | T05 · Configuration schema and readers. T33 · Desktop shell is also ready. |
+| Implementation | **4 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T05 · R03 is verified locally. |
+| Next ready | T06 · Commit messages and presets. T08 · Workflow profiles, T09 · Trust manifest and T33 · Desktop shell are also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T04 verified workspace packaging, isolated CLI install and a local checkpoint race. [The preflight note](knowledge/packaging-provider-preflight.md) records provider and target evidence. |
+| Latest update | T05 passed the YAML and JSON configuration fixtures, trusted baseline protection and migration previews. [The policy resolution note](knowledge/configuration-policy-resolution.md) records the verified scope. |
 
 ## Project preparation
 
@@ -40,7 +40,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 - [ ] R01 · Modular, offline Git checks · T03, T30
 - [ ] R02 · Five workflow profiles and transition rules · T07, T08, T15
-- [ ] R03 · YAML, JSON, schema and migration · T05
+- [ ] R03 · YAML, JSON, schema and migration · T05 · [policy resolution](knowledge/configuration-policy-resolution.md)
 - [ ] R04 · GitHub, GitLab, Azure DevOps and Bitbucket adapters · T04, T18–T22, T24
 - [ ] R05 · Commit rules, Rust SDK, WASM and external plugins, Marketplace · T06, T07, T16, T17, T37
 - [ ] R06 · Native installers and package channels · T04, T31, T32

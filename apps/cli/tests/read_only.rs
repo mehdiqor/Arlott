@@ -194,3 +194,296 @@ fn doctor_and_status_agree_in_text_and_json_without_writing_files() {
     let after = paths.map(|path| fs::read(directory.join(path)).expect("read fixture bytes"));
     assert_eq!(before, after);
 }
+
+#[test]
+fn equivalent_yaml_and_json_resolve_to_identical_policy_with_sources() {
+    let temp = tempfile::tempdir().expect("disposable directory");
+    let root = temp.path();
+    fs::write(
+        root.join("arlott.yaml"),
+        "version: 1\nworkflow:\n  profile: gitflow\n  production: main\n  development: develop\n\
+validation:\n  branchName: error\n  commitMessage: error\n  issueReference: warning\n\
+commits:\n  convention: conventional\n  requireScope: true\n  maxSubjectLength: 72\n\
+merge:\n  feature:\n    target: develop\n    mode: pull-request\n    strategy: squash\n\
+release:\n  versioning: semver\n  tagPrefix: v\n\
+hooks:\n  commit-msg:\n    - builtin: validate-commit\n",
+    )
+    .expect("write YAML fixture");
+    fs::write(
+        root.join("arlott.json"),
+        r#"{
+        "version": 1,
+        "workflow": {"profile":"gitflow","production":"main","development":"develop"},
+        "validation": {"branchName":"error","commitMessage":"error","issueReference":"warning"},
+        "commits": {"convention":"conventional","requireScope":true,"maxSubjectLength":72},
+        "merge": {"feature":{"target":"develop","mode":"pull-request","strategy":"squash"}},
+        "release": {"versioning":"semver","tagPrefix":"v"},
+        "hooks": {"commit-msg":[{"builtin":"validate-commit"}]}
+    }"#,
+    )
+    .expect("write JSON fixture");
+
+    let mut reports = Vec::new();
+    for name in ["arlott.yaml", "arlott.json"] {
+        let output = arlott(
+            root,
+            &["config", "show", "--file", name, "--explain", "--json"],
+            true,
+        );
+        let value = json(&output, 0);
+        let tagged = &value["data"]["provenance"]["/workflow/profile"];
+        assert_eq!(tagged["file"], name);
+        assert!(tagged["line"].as_u64().is_some_and(|line| line > 1));
+        assert_eq!(
+            value["data"]["provenance"]["/execution/mode"]["file"],
+            "<built-in>"
+        );
+        reports.push(value);
+    }
+    assert_eq!(reports[0]["data"]["policy"], reports[1]["data"]["policy"]);
+    assert_eq!(reports[0]["data"]["digest"], reports[1]["data"]["digest"]);
+
+    git(root, &["init", "--initial-branch=main", "--template="]);
+    let ambiguous = arlott(root, &["config", "validate", "--json"], false);
+    assert_eq!(json(&ambiguous, 2)["diagnostics"][0]["key"], "config.read");
+    fs::rename(root.join("arlott.json"), root.join("fixture.json")).expect("one discovered file");
+    let nested = root.join("nested");
+    fs::create_dir(&nested).expect("subdirectory");
+    let discovered = arlott(&nested, &["config", "validate", "--json"], false);
+    assert_eq!(
+        json(&discovered, 0)["data"]["digest"],
+        reports[0]["data"]["digest"]
+    );
+}
+
+#[test]
+fn invalid_documents_fail_with_source_and_remedy() {
+    let temp = tempfile::tempdir().expect("disposable directory");
+    let root = temp.path();
+    let cases = [
+        (
+            "bad.yaml",
+            "version: 1\nworkflow:\n  profile: gitflow\n  misspelled: true\n",
+            "/workflow/misspelled",
+            4,
+        ),
+        (
+            "bad.json",
+            r#"{"version":1,"workflow":{"profile":"gitflow","profile":"trunk"}}"#,
+            "/workflow/profile",
+            1,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow:\n  profile: null\n",
+            "/workflow/profile",
+            3,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow: &workflow\n  profile: gitflow\n",
+            "/workflow",
+            2,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow:\n  profile: !profile gitflow\n",
+            "/workflow/profile",
+            3,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow:\n  profile: gitflow\n---\nversion: 1\n",
+            "",
+            4,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow: {profile: gitflow}\nexecution: {worktreePath: ../outside}\n",
+            "/execution/worktreePath",
+            3,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow: {profile: gitflow}\nhooks:\n  pre-commit:\n    - {id: a, builtin: validate-branch, after: [b]}\n    - {id: b, builtin: validate-branch, after: [a]}\n",
+            "/hooks/pre-commit/0/after",
+            5,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow:\n  profile: custom\n  roles:\n    one: {prefix: feature/}\n    two: {prefix: feature/ui}\n",
+            "/workflow/roles/one",
+            5,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow: {profile: gitflow}\nmerge:\n  feature: {target: develop, mode: auto-merge, strategy: fast-forward-only}\n",
+            "/merge/feature",
+            4,
+        ),
+        (
+            "bad.yaml",
+            "version: 1\nworkflow: {profile: future}\n",
+            "/workflow/profile",
+            2,
+        ),
+        (
+            "bad.yaml",
+            "version: 2\nworkflow: {profile: gitflow}\n",
+            "/version",
+            1,
+        ),
+    ];
+    for (name, content, pointer, line) in cases {
+        fs::write(root.join(name), content).expect("invalid file fixture");
+        let output = arlott(
+            root,
+            &["config", "validate", "--file", name, "--json"],
+            true,
+        );
+        let data = json(&output, 2);
+        let detail = &data["diagnostics"][0]["details"];
+        assert_eq!(detail["file"], name);
+        assert_eq!(detail["path"], pointer, "{content}");
+        assert_eq!(detail["line"], line, "{content}");
+        assert!(
+            detail["remedy"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty())
+        );
+    }
+}
+
+#[test]
+fn configuration_precedence_protects_trusted_fields_and_migration_is_read_only() {
+    let temp = tempfile::tempdir().expect("disposable directory");
+    let root = temp.path();
+    fs::write(root.join("trusted.yaml"), "version: 1\nworkflow: {profile: gitflow}\n\
+validation: {branchName: error}\n\
+commits: {maxSubjectLength: 80}\n\
+merge:\n  feature: {target: develop, mode: pull-request, strategy: squash, requiredChecks: [build]}\n").expect("write trusted fixture");
+    fs::write(
+        root.join("project.yaml"),
+        "version: 1\nworkflow: {profile: gitflow}\ncommits: {maxSubjectLength: 72}\n",
+    )
+    .expect("write project fixture");
+    fs::write(
+        root.join("overlay.yaml"),
+        "commits: {maxSubjectLength: 60}\n",
+    )
+    .expect("write override fixture");
+    let args = [
+        "config",
+        "show",
+        "--file",
+        "project.yaml",
+        "--trusted",
+        "trusted.yaml",
+        "--overlay",
+        "overlay.yaml",
+        "--explain",
+        "--json",
+    ];
+    let show = json(&arlott(root, &args, true), 0);
+    assert_eq!(show["data"]["policy"]["commits"]["maxSubjectLength"], 60);
+    assert_eq!(
+        show["data"]["provenance"]["/commits/maxSubjectLength"]["file"],
+        "overlay.yaml"
+    );
+    assert_eq!(
+        show["data"]["provenance"]["/merge/feature/target"]["file"],
+        "trusted.yaml"
+    );
+
+    fs::write(root.join("overlay.yaml"), "validation: {branchName: off}\n")
+        .expect("weakened fixture");
+    let blocked = json(&arlott(root, &args, true), 4);
+    assert_eq!(
+        blocked["diagnostics"][0]["details"]["path"],
+        "/validation/branchName"
+    );
+    assert!(
+        blocked["diagnostics"][0]["details"]["trustedSource"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("trusted.yaml:"))
+    );
+
+    let legacy = "# Preserve this comment\nversion: 0\nworkflow: {profile: classic}\n";
+    let path = root.join("legacy.yaml");
+    fs::write(&path, legacy).expect("migration fixture");
+    let migration = json(
+        &arlott(
+            root,
+            &["config", "migrate", "--file", "legacy.yaml", "--json"],
+            true,
+        ),
+        0,
+    );
+    assert_eq!(
+        migration["data"]["changes"],
+        serde_json::json!([
+            { "field": "/version", "previous": 0, "proposed": 1 },
+            { "field": "/workflow/profile", "previous": "classic", "proposed": "gitflow" },
+        ])
+    );
+    assert_eq!(
+        fs::read_to_string(path).expect("unchanged migration fixture"),
+        legacy
+    );
+}
+
+#[test]
+fn config_show_replaces_arrays_and_redacts_executable_arguments_and_plugin_options() {
+    let temp = tempfile::tempdir().expect("disposable directory");
+    let root = temp.path();
+    fs::write(
+        root.join("global.yaml"),
+        "commits: {maxSubjectLength: 100, types: [feature, fix]}\n",
+    )
+    .expect("global preferences");
+    fs::write(root.join("project.json"), r#"{
+        "version": 1,
+        "workflow": {"profile": "gitflow"},
+        "commits": {"maxSubjectLength": 80},
+        "hooks": {"pre-commit": [{"executable": "fixture", "args": ["synthetic-arg"]}]},
+        "plugins": [{"package":"fixture","version":"1","source":"https://example.invalid","rules":{"option":"\uD83D\uDE80"}}]
+    }"#).expect("project fixture");
+    fs::write(root.join("overlay.yaml"), "commits: {types: [release]}\n")
+        .expect("local preference");
+    let output = arlott(
+        root,
+        &[
+            "config",
+            "show",
+            "--file",
+            "project.json",
+            "--global-preferences",
+            "global.yaml",
+            "--overlay",
+            "overlay.yaml",
+            "--json",
+            "--explain",
+        ],
+        true,
+    );
+    let policy = json(&output, 0);
+    assert_eq!(policy["data"]["policy"]["commits"]["maxSubjectLength"], 80);
+    assert_eq!(
+        policy["data"]["policy"]["commits"]["types"],
+        serde_json::json!(["release"])
+    );
+    assert!(
+        policy["data"]["provenance"]
+            .get("/commits/types/1")
+            .is_none()
+    );
+    assert_eq!(
+        policy["data"]["policy"]["hooks"]["pre-commit"][0]["args"],
+        "[redacted]"
+    );
+    assert_eq!(
+        policy["data"]["policy"]["plugins"][0]["rules"],
+        "[redacted]"
+    );
+    assert!(!contents(&output.stdout).contains("synthetic-arg"));
+}

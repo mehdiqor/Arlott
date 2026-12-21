@@ -25,7 +25,7 @@ Slash-separated verbs denote alternatives. Use `--repo PATH`, `--remote NAME`, `
 
 `validate branch` checks the current branch, including an unborn branch. On a detached HEAD, pass the branch explicitly with `arlott validate branch NAME`. A CI job can supply a branch from trusted event metadata as that argument. Explicit validation works offline and outside a checkout. The current built-in check verifies ref syntax and requires lowercase ASCII letters, digits, hyphens and dots in slash-separated components. Each component begins and ends with a letter or digit.
 
-Use `--json` to emit the versioned result for doctor, status, branch validation and command errors. Help and version use their text output. The internal commands run non-interactively and read repository state without writing it.
+Use `--json` to emit the versioned result for doctor, status, branch validation, [configuration commands](CONFIGURATION.md) and command errors. Help and version use their text output. The internal commands run non-interactively and read repository state without writing it.
 
 ## Stable output v1
 

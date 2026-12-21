@@ -9,6 +9,7 @@ pub(super) struct Diagnostic {
     exit: u8,
     key: &'static str,
     message: String,
+    details: Option<Value>,
 }
 
 impl Diagnostic {
@@ -17,6 +18,7 @@ impl Diagnostic {
             exit: 2,
             key: "invocation.invalid",
             message,
+            details: None,
         }
     }
 
@@ -55,6 +57,47 @@ impl Diagnostic {
             exit,
             key,
             message: message.into(),
+            details: None,
+        }
+    }
+    pub fn config(error: &arlott_config::ConfigError) -> Self {
+        use arlott_config::ConfigError;
+        let (exit, key, details) = match error {
+            ConfigError::Invalid {
+                location,
+                path,
+                issue,
+                remedy,
+            } => (
+                2,
+                "config.invalid",
+                Some(json!({
+                    "file": location.file.to_string_lossy(),
+                    "line": location.line, "column": location.column,
+                    "path": path, "issue": issue, "remedy": remedy,
+                })),
+            ),
+            ConfigError::Protected {
+                location,
+                baseline,
+                path,
+            } => (
+                4,
+                "config.protected",
+                Some(json!({
+                    "file": location.file.to_string_lossy(),
+                    "line": location.line, "column": location.column,
+                    "path": path, "trustedSource": baseline.to_string(),
+                })),
+            ),
+            ConfigError::Schema => (7, "config.schema", None),
+            _ => (2, "config.read", None),
+        };
+        Self {
+            exit,
+            key,
+            message: error.to_string(),
+            details,
         }
     }
 }
@@ -63,6 +106,10 @@ pub(super) enum Report {
     Doctor(String),
     Status(RepositorySnapshot),
     Branch(BranchReport),
+    Config {
+        command: &'static str,
+        data: Value,
+    },
     Error {
         command: Option<&'static str>,
         diagnostic: Diagnostic,
@@ -123,6 +170,7 @@ impl Report {
                     json!([]),
                 )
             }
+            Self::Config { command, data } => (Some(*command), data.clone(), json!([]), json!([])),
             Self::Error {
                 command,
                 diagnostic,
@@ -133,6 +181,7 @@ impl Report {
                 json!([{
                     "key": diagnostic.key,
                     "message": diagnostic.message.trim_end(),
+                "details": diagnostic.details,
                 }]),
             ),
         };
@@ -197,6 +246,7 @@ impl Report {
                     writeln!(writer, "Branch {:?} passed", report.branch)
                 }
             }
+            Self::Config { data, .. } => writeln!(writer, "{data:#}"),
             Self::Error { .. } => Ok(()),
         }
     }

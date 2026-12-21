@@ -1,3 +1,4 @@
+mod config;
 mod output;
 
 use arlott_application::inspection;
@@ -32,6 +33,8 @@ enum Command {
     Doctor,
     /// Show the selected repository and checkout state.
     Status,
+    /// Validate, inspect or preview migration of configuration.
+    Config(config::Options),
     /// Run offline checks.
     Validate {
         #[command(subcommand)]
@@ -50,6 +53,7 @@ impl Command {
         match self {
             Self::Doctor => "doctor",
             Self::Status => "status",
+            Self::Config(options) => options.name(),
             Self::Validate {
                 check: Check::Branch { .. },
             } => "validate branch",
@@ -127,6 +131,7 @@ async fn execute(
         Command::Doctor => inspection::doctor(&reader, &directory)
             .await
             .map(Report::Doctor),
+        Command::Config(options) => return config::run(options, &directory, &git, cancel).await,
         Command::Status => inspection::status(&reader, &directory)
             .await
             .map(Report::Status),

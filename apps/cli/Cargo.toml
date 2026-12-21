@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 arlott-application.workspace = true
+arlott-config.workspace = true
 arlott-git.workspace = true
 clap.workspace = true
 serde_json.workspace = true

@@ -23,8 +23,9 @@ Build a read-only path from the terminal to a real Git repository. Prove process
 
 Deliver an independently useful offline validator with an identical CI contract.
 
-- [ ] **T05 · Implement schema, readers, provenance and migration preview.** R03 · Requires T03.
+- [x] **T05 · Implement schema, readers, provenance and migration preview.** R03 · Requires T03.
   - Pass equivalent input and invalid-policy fixtures in CONFIGURATION. Show a field-specific migration diff.
+  - `cargo test -p arlott --test read_only --locked` passed on macOS ARM64. Configuration fixtures verify identical YAML and JSON policy digests, field-level provenance and diagnostics, layered preferences, rejected policy relaxation, redaction and a read-only migration diff. See [policy resolution](knowledge/configuration-policy-resolution.md).
 - [ ] **T06 · Add message parser, presets, scopes, issue rules and template wizard.** R05 · Requires T05.
   - Exercise both valid breaking syntaxes and optional stricter presets. Never alter staged content during preview.
 - [ ] **T07 · Add history traversal, review text checks and explicit exception boundaries.** R02 R05 · Requires T06.
