@@ -11,7 +11,7 @@
 | Active development | None |
 | Next ready | T01 · Pin toolchains and establish the Rust workspace when implementation resumes |
 | Blockers | No technical blocker recorded for T01. Provider and signing access remain unverified for later tasks. |
-| Latest update | Added contributor guidance, this tracker and three indexed knowledge notes. Documentation work does not advance implementation totals. |
+| Latest update | Reviewed seven planning snapshots. The last matches all 21 documents in a707f14. Restored [module boundaries](SOLUTION-STRUCTURE.md) and corrected the [Linux installation path](DISTRIBUTION.md). T01 remains next. |
 
 ## Project preparation
 

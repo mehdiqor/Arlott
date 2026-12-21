@@ -1,4 +1,16 @@
-/Arlott-Plan*.zip
+bin/
+obj/
+/packages/
+riderModule.iml
+/_ReSharper.Caches/
+.idea/
+*.vsidx
+*.bin
+*.suo
+.vs/
+/.vs
+/.vscode
+/.idea/*
 /target/
 node_modules/
 .env
