@@ -6,12 +6,12 @@
 
 | Measure | Current state |
 |---|---|
-| Stage | Planning complete enough to start M1. Implementation paused by request. |
+| Stage | M1 foundation implementation started. |
 | Implementation | **0 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None |
-| Next ready | T01 · Pin toolchains and establish the Rust workspace when implementation resumes |
-| Blockers | No technical blocker recorded for T01. Provider and signing access remain unverified for later tasks. |
-| Latest update | Reviewed seven planning snapshots. The last matches all 21 documents in a707f14. Restored [module boundaries](SOLUTION-STRUCTURE.md) and corrected the [Linux installation path](DISTRIBUTION.md). T01 remains next. |
+| Active development | T01 · R17 · Workspace and dependency checks implemented and verified locally. Hosted CI verification remains. |
+| Next ready | T02 and T04 after T01 acceptance |
+| Blockers | T01 acceptance awaits the first hosted Linux, Windows and macOS matrix run. A pushed branch or pull request will trigger it. Provider and signing access remain unverified for later tasks. |
+| Latest update | Pinned Rust and Node.js, established the Domain and Application workspace, and verified a clean Windows build and the forbidden-edge regression. See [verification](knowledge/cargo-architecture-boundaries.md). |
 
 ## Project preparation
 

@@ -1,10 +1,21 @@
 # Arlott
 
-**A cross-platform Git client and workflow manager in the planning stage.**
+**A cross-platform Git client and workflow manager in early development.**
 
-Arlott aims to make the same Git workflow available from a desktop app, a terminal and CI. The first release is being designed around Rust, Tauri, React and TypeScript. This repository contains the design and implementation plan. There is no installable release yet.
+Arlott aims to make the same Git workflow available from a desktop app, a terminal and CI. The first release is being designed around Rust, Tauri, React and TypeScript. This repository contains the design documents and the initial Rust workspace. There is no installable release yet.
 
 [Product overview](Docs/PRODUCT.md) · [Roadmap](Docs/ROADMAP.md) · [Implementation checklist](Docs/IMPLEMENTATION-PLAN.md) · [Acceptance criteria](Docs/REQUIREMENTS.md)
+
+## Build the workspace
+
+Install [rustup](https://rustup.rs/) and the platform's native linker. On Windows, the default MSVC toolchain uses the Visual Studio C++ Build Tools. The [Rust toolchain file](rust-toolchain.toml) selects Rust, rustfmt and Clippy. Use [Node.js 24.23.0](https://nodejs.org/en/download/archive/v24.23.0) with its bundled npm 11.21.3 for the architecture checks and future frontend work.
+
+```sh
+cargo fetch --locked
+cargo build --workspace --locked
+node scripts/check-architecture.mjs
+node --test scripts/architecture.test.mjs
+```
 
 ## A workflow to design for
 

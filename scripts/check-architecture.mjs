@@ -1,0 +1,47 @@
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+
+const allowedDependencies = new Map([
+  ['crates/domain/Cargo.toml', []],
+  ['crates/application/Cargo.toml', ['crates/domain/Cargo.toml']],
+]);
+
+const cargo = spawnSync(
+  'cargo',
+  ['metadata', '--format-version', '1', '--locked', '--all-features'],
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 * 1024 * 1024 },
+);
+if (cargo.error) {
+  throw cargo.error;
+}
+if (cargo.status !== 0) {
+  process.exit(cargo.status ?? 1);
+}
+
+const metadata = JSON.parse(cargo.stdout);
+const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
+const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
+const policy = new Map(
+  [...allowedDependencies].map(([manifest, dependencies]) => [
+    join(metadata.workspace_root, manifest),
+    new Set(dependencies.map((path) => join(metadata.workspace_root, path))),
+  ]),
+);
+
+for (const memberId of metadata.workspace_members) {
+  const member = packages.get(memberId);
+  const allowed = policy.get(join(member.manifest_path));
+  if (!allowed) {
+    console.error(`Missing architecture rules for ${member.name}`);
+    process.exitCode = 1;
+    continue;
+  }
+
+  for (const dependencyId of nodes.get(memberId).dependencies) {
+    const dependency = packages.get(dependencyId);
+    if (!allowed.has(join(dependency.manifest_path))) {
+      console.error(`Forbidden dependency: ${member.name} -> ${dependency.name}`);
+      process.exitCode = 1;
+    }
+  }
+}

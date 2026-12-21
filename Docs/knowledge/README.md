@@ -8,6 +8,8 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 
+| Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified locally | R17, T01 |
+
 ## Maintaining the index
 
 Copy the [note template](TEMPLATE.md) to a descriptive file name for each new topic. Add a row linking the note, mark its status and connect it to the relevant work. Record an actual observation only when evidence exists. Use **Proposed**, **Design decision**, **Verified** or **Superseded** as appropriate. For a replacement, keep the old link and point readers to the current decision.
