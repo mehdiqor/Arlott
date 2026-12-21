@@ -6,9 +6,9 @@ Follow task prerequisites across milestones. R IDs link to [requirements](REQUIR
 
 Build a read-only path from the terminal to a real Git repository. Prove process failure cannot look like success.
 
-- [ ] **T01 · Pin Rust and frontend toolchains, establish the Cargo workspace and architecture tests.** R17 · Start here.
+- [x] **T01 · Pin Rust and frontend toolchains, establish the Cargo workspace and architecture tests.** R17.
   - A deliberately forbidden reference fails CI. Restore and build from a clean checkout.
-  - Implemented and verified locally from a clean Windows x64 GNU checkout. Locked restore, formatting, build, Clippy, workspace tests and the forbidden-edge regression passed. The [workflow](../.github/workflows/ci.yml) runs the same checks. T01 remains open pending its first hosted run. See the [architecture verification note](knowledge/cargo-architecture-boundaries.md).
+  - [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50813612915) passed locked restore, formatting, build, Clippy, workspace tests and the forbidden-edge regression on clean Linux, Windows and macOS runners for `e7c27ed`. The [architecture verification note](knowledge/cargo-architecture-boundaries.md) records how to reproduce the rejection.
 - [ ] **T02 · Implement hybrid gitoxide reads, Git CLI fallback and writes, discovery, process cancellation and repository snapshot.** R13 · Requires T01.
   - Exercise missing Git, detached, unborn, bare and linked checkouts. Preserve stderr and terminate timed-out children.
 - [ ] **T03 · Ship the first internal slice with help, doctor, status and validate branch.** R01 R12 · Requires T02.

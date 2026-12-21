@@ -1,6 +1,6 @@
 # Verify architecture boundaries with Cargo metadata
 
-**Status** · Verified locally
+**Status** · Verified
 
 **Reviewed** · 2026-12-21
 
@@ -20,7 +20,7 @@ Cargo can compile a dependency that points out of its architectural layer. Optio
 
 ## Consequences and verification
 
-Run `node scripts/check-architecture.mjs` and `node --test scripts/architecture.test.mjs` from the repository root. The current workspace passes. The synthetic dependency is rejected by the same command that runs in CI. The hosted runner matrix still needs its first run.
+Run `node scripts/check-architecture.mjs` and `node --test scripts/architecture.test.mjs` from the repository root. The current workspace passes. The synthetic dependency is rejected by the same command that runs in CI. [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50813612915) passed both checks on Linux, Windows and macOS for `e7c27ed`.
 
 ## Revisit when
 

@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **0 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | T01 · R17 · Workspace and dependency checks implemented and verified locally. Hosted CI verification remains. |
-| Next ready | T02 and T04 after T01 acceptance |
-| Blockers | T01 acceptance awaits the first hosted Linux, Windows and macOS matrix run. A pushed branch or pull request will trigger it. Provider and signing access remain unverified for later tasks. |
-| Latest update | Pinned Rust and Node.js, established the Domain and Application workspace, and verified a clean Windows build and the forbidden-edge regression. See [verification](knowledge/cargo-architecture-boundaries.md). |
+| Implementation | **1 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T01 · R17 is verified. |
+| Next ready | T02 · Hybrid Git backend and repository snapshot. T04 · Packaging and provider probes is also ready. |
+| Blockers | No blocker recorded for T02. Provider and signing access remain unverified for later tasks. |
+| Latest update | T01 completed. [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50813612915) passed every step on Linux, Windows and macOS for `e7c27ed`. See the [architecture verification note](knowledge/cargo-architecture-boundaries.md). |
 
 ## Project preparation
 
