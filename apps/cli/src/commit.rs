@@ -48,10 +48,10 @@ pub(super) struct Preview {
 pub(super) struct Settings {
     /// Select a commit policy file.
     #[arg(long, value_name = "PATH")]
-    config: Option<PathBuf>,
+    pub(super) config: Option<PathBuf>,
     /// Enforce mandatory rules from a trusted policy file.
     #[arg(long, value_name = "PATH")]
-    trusted: Option<PathBuf>,
+    pub(super) trusted: Option<PathBuf>,
 }
 
 impl Preview {

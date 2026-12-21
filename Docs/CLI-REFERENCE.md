@@ -45,6 +45,10 @@ Validate supplied review metadata offline with `arlott validate pr --source feat
 
 Pass `--trusted POLICY.yaml` from a protected source to enforce its mandatory settings and apply its narrowly scoped exceptions. The result lists applied exceptions and any remaining findings.
 
+## Workflow plans
+
+`arlott workflow list` shows guarded routes and `arlott workflow plan ACTION --json` previews a route against the selected checkout. Use `--config PATH` to choose another policy, `--target BRANCH` to resolve a branch role and `--remote NAME` when review routing is ambiguous. See [workflow plans](WORKFLOWS.md#read-only-route-plans) for profile and guard details.
+
 ## Stable output v1
 
 ```json

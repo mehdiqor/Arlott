@@ -19,6 +19,9 @@
             "custom"
           ]
         },
+        "allowDirectTrunk": {
+          "type": "boolean"
+        },
         "production": {
           "type": "string",
           "minLength": 1

@@ -11,6 +11,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Configuration | [Resolve both formats through one policy schema](configuration-policy-resolution.md) | Verified | R03, T05 |
 | Commit validation | [Evaluate breaking syntax and required scope independently](commit-message-policy.md) | Verified | R05, T06, L05 |
 | Review checks | [Bind exceptions to one rule and exact subject](review-exception-boundaries.md) | Verified | R02, R05, T07, L05, L06 |
+| Workflow | [Pin a guarded plan to observed refs and roles](guarded-workflow-plans.md) | Verified | R02, T08, T11 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |

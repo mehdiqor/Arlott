@@ -4,6 +4,7 @@ mod commit;
 mod exceptions;
 mod parse;
 mod rules;
+mod workflow;
 
 pub use exceptions::time_now;
 
@@ -246,11 +247,13 @@ pub fn resolve(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Ok(EffectiveConfig {
+    let config = EffectiveConfig {
         value: model,
         provenance: effective,
         digest,
-    })
+    };
+    config.workflow()?;
+    Ok(config)
 }
 
 pub fn migration_preview(document: &Document) -> Result<Migration, ConfigError> {

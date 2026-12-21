@@ -28,6 +28,16 @@ workflow:
 
 Resolve every role to exactly one candidate or ask for an explicit value. Reject same-ref merges. A branch name cannot prove origin. Evaluate forbidden ancestry using the full graph and pinned IDs. On ambiguity or shallow history, identify missing evidence, request authorized fetch or block the gate.
 
+## Read-only route plans
+
+Use `arlott workflow list` to see the routes in the selected configuration. Run `arlott workflow plan feature.start --target feature/payments --json` from the matching branch to preview a start. Finish plans use the configured destination role and merge target. Use `--remote NAME` if multiple configured remotes qualify for a review route.
+
+Plans include the observed worktree, policy digest, pinned refs, ordered effects and dependencies. A start pins the source and records that the target ref must be absent. The plan records provider review approval as a condition for merge, and verified landing as a condition for tagging and back-merge. Plans report prospective writes, risks and conditional local compensation.
+
+Classic finish routes use the configured development branch. Classic hotfix finish selects one active release branch for back-merge or uses development when none exists. GitHub Flow and GitLab Flow use the configured production branch for feature reviews. GitLab promotion and backport routes require an explicit `environment` or `maintenance` role respectively. Trunk workflows support `allowDirectTrunk: true` for a staged commit plan and an explicit maintenance role for a maintenance release or backport.
+
+Custom transitions reference named roles. Give overlapping matchers distinct `priority` values. The role with the highest matching priority wins. An action with multiple matching destination branches requires `--target`. A custom merge step requires a merge policy for its action. Supported steps are the built-in effect names returned by the preset route listings, including `create-branch`, `checkout-branch`, `push`, `open-review`, `verify-review`, `merge`, `verify-landing`, `tag`, `back-merge`, `cherry-pick` and `commit`.
+
 ## Rule evaluation
 
 - Validate Git ref syntax first. Then apply lowercase templates, ticket pattern, reserved refs and protected actions. An exception names a rule, context, reason and expiry. It cannot waive unrelated review checks.

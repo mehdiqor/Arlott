@@ -5,7 +5,7 @@ mod process;
 mod snapshot;
 
 use arlott_application::git::{
-    Head, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
+    Head, ObjectId, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
 };
 pub use process::ProcessError;
 use std::{
@@ -59,6 +59,42 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
         snapshot::text_line(&self.checked(cwd, &["--version"], cancel).await?, "version")
+    }
+
+    pub async fn branches(
+        &self,
+        location: &RepositoryLocation,
+        cancel: &CancellationToken,
+    ) -> Result<std::collections::BTreeMap<String, ObjectId>, GitError> {
+        let bytes = self
+            .checked(
+                location.command_directory(),
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objectname)%00%(objecttype)",
+                    "refs/heads/",
+                ],
+                cancel,
+            )
+            .await?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| GitError::InvalidOutput("branch list"))?;
+        text.lines()
+            .map(|row| {
+                let mut fields = row.split('\0');
+                let (Some(reference), Some(id), Some("commit"), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                else {
+                    return Err(GitError::InvalidOutput("branch ref and commit object"));
+                };
+                let branch = reference
+                    .strip_prefix("refs/heads/")
+                    .ok_or(GitError::InvalidOutput("local branch ref"))?;
+                let id =
+                    ObjectId::from_hex(id).ok_or(GitError::InvalidOutput("branch object ID"))?;
+                Ok((branch.to_owned(), id))
+            })
+            .collect()
     }
 
     pub async fn staged_paths(

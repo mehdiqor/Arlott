@@ -71,6 +71,61 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn workflow(error: arlott_domain::workflow::Error) -> Self {
+        use arlott_domain::workflow::Error;
+        let (key, message) = match error {
+            Error::UnknownAction => (
+                "workflow.unknown_action",
+                "Select an action from arlott workflow list.",
+            ),
+            Error::WrongSourceRole => (
+                "workflow.source_role",
+                "Select a checkout whose current branch matches the action's source role.",
+            ),
+            Error::WrongTargetRole => (
+                "workflow.target_role",
+                "Choose a target within the configured destination role and merge policy.",
+            ),
+            Error::AmbiguousTarget => (
+                "workflow.target_ambiguous",
+                "Select one matching branch with --target NAME.",
+            ),
+            Error::MissingTarget => (
+                "workflow.target_missing",
+                "Select the destination branch explicitly or create the required integration branch.",
+            ),
+            Error::SameBranch => (
+                "workflow.same_branch",
+                "Choose separate source and target branches for this transition.",
+            ),
+            Error::TargetExists => (
+                "workflow.target_exists",
+                "Choose a new branch name for this start action.",
+            ),
+            Error::FollowUpAmbiguous => (
+                "workflow.follow_up_ambiguous",
+                "Resolve the competing active release branches before planning the back-merge.",
+            ),
+            Error::GuardBlocked => (
+                "workflow.guard_blocked",
+                "Resolve staged changes, conflicts, incomplete history or detached repository state before planning this route.",
+            ),
+            Error::MissingRemote => (
+                "workflow.remote_required",
+                "Select one configured remote with --remote NAME.",
+            ),
+            _ => (
+                "workflow.invalid_graph",
+                "Review the role matchers, merge policy and transition definitions.",
+            ),
+        };
+        Self {
+            exit: 4,
+            key,
+            message: message.into(),
+            details: None,
+        }
+    }
     pub fn config(error: &arlott_config::ConfigError) -> Self {
         use arlott_config::ConfigError;
         let (exit, key, details) = match error {
@@ -117,6 +172,10 @@ pub(super) enum Report {
     Doctor(String),
     Status(RepositorySnapshot),
     Branch(BranchReport),
+    Workflow {
+        command: &'static str,
+        data: Value,
+    },
     History {
         command: &'static str,
         data: Value,
@@ -240,7 +299,9 @@ impl Report {
                     .collect();
                 (Some(*command), data.clone(), json!(findings), json!([]))
             }
-            Self::Config { command, data } => (Some(*command), data.clone(), json!([]), json!([])),
+            Self::Config { command, data } | Self::Workflow { command, data } => {
+                (Some(*command), data.clone(), json!([]), json!([]))
+            }
             Self::Error {
                 command,
                 diagnostic,
@@ -348,7 +409,7 @@ impl Report {
                 }
                 Ok(())
             }
-            Self::Config { data, .. } => writeln!(writer, "{data:#}"),
+            Self::Config { data, .. } | Self::Workflow { data, .. } => writeln!(writer, "{data:#}"),
             Self::Error { .. } => Ok(()),
         }
     }

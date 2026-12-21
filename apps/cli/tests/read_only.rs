@@ -946,3 +946,269 @@ fn review_uses_renamed_profile_targets_without_requiring_unrelated_branches() {
         assert_eq!(json(&output, 0)["data"]["expectedTarget"], target);
     }
 }
+
+#[test]
+fn workflow_presets_plan_expected_routes_and_reject_wrong_source_roles() {
+    let (checkout, commit) = detached();
+    let root = checkout.path();
+    git(root, &["branch", "stable", &commit]);
+    git(root, &["branch", "integration", &commit]);
+    git(root, &["branch", "testing", &commit]);
+    git(root, &["branch", "feature/ready", &commit]);
+    git(
+        root,
+        &[
+            "remote",
+            "add",
+            "publisher",
+            "https://example.invalid/fixture.git",
+        ],
+    );
+
+    for (preset, branch, blocked, extra) in [
+        ("gitflow", "integration", "stable", ""),
+        ("github-flow", "stable", "integration", ""),
+        (
+            "gitlab-flow",
+            "stable",
+            "integration",
+            ", roles: {environment: {name: testing}}",
+        ),
+        ("trunk", "stable", "integration", ""),
+    ] {
+        let development = if preset == "gitflow" {
+            ", development: integration"
+        } else {
+            ""
+        };
+        let configuration = format!(
+            "version: 1\nworkflow: {{profile: {preset}, production: stable{development}{extra}}}\n"
+        );
+        fs::write(root.join("policy.yaml"), configuration).expect("write preset");
+        let listed = json(
+            &arlott(
+                root,
+                &["workflow", "list", "--config", "policy.yaml", "--json"],
+                false,
+            ),
+            0,
+        );
+        assert_eq!(listed["data"]["profile"], preset);
+
+        git(root, &["checkout", branch]);
+        let head_before = fs::read(root.join(".git/HEAD")).expect("HEAD before");
+        let index_before = fs::read(root.join(".git/index")).expect("index before");
+        let args = [
+            "workflow",
+            "plan",
+            "feature.start",
+            "--target",
+            "feature/payment",
+            "--config",
+            "policy.yaml",
+            "--json",
+        ];
+        let preview = json(&arlott(root, &args, false), 0);
+        let data = &preview["data"];
+        assert_eq!(data["source"], branch);
+        assert_eq!(data["target"], "feature/payment");
+        assert_eq!(data["steps"][0]["action"], "create-branch");
+        assert_eq!(data["steps"][1]["dependsOn"][0], data["steps"][0]["id"]);
+        assert!(
+            data["expectedRefs"]
+                .as_array()
+                .expect("pinned refs")
+                .iter()
+                .any(|entry| entry["ref"] == "refs/heads/feature/payment"
+                    && entry["current"].is_null())
+        );
+        assert_eq!(
+            fs::read(root.join(".git/HEAD")).expect("HEAD after"),
+            head_before
+        );
+        assert_eq!(
+            fs::read(root.join(".git/index")).expect("index after"),
+            index_before
+        );
+        assert_eq!(git(root, &["branch", "--list", "feature/payment"]), "");
+
+        if preset == "gitlab-flow" {
+            let result = json(
+                &arlott(
+                    root,
+                    &[
+                        "workflow",
+                        "plan",
+                        "promote",
+                        "--config",
+                        "policy.yaml",
+                        "--json",
+                    ],
+                    false,
+                ),
+                0,
+            );
+            assert_eq!(result["data"]["target"], "testing");
+            assert_eq!(result["data"]["remote"], "publisher");
+            assert_eq!(result["data"]["steps"][0]["branch"], "stable");
+            assert_eq!(result["data"]["steps"][3]["guards"][0], "approved-review");
+        }
+
+        git(root, &["checkout", blocked]);
+        let blocked = json(&arlott(root, &args, false), 4);
+        assert_eq!(blocked["diagnostics"][0]["key"], "workflow.source_role");
+    }
+}
+
+#[test]
+fn classic_hotfix_plans_the_single_active_release_and_refuses_ambiguity() {
+    let (checkout, commit) = detached();
+    let root = checkout.path();
+    for branch in ["stable", "integration", "release/1.2.0"] {
+        git(root, &["branch", branch, &commit]);
+    }
+    git(root, &["checkout", "-b", "hotfix/payment"]);
+    git(
+        root,
+        &[
+            "remote",
+            "add",
+            "publisher",
+            "https://example.invalid/fixture.git",
+        ],
+    );
+    fs::write(
+        root.join("policy.yaml"),
+        "version: 1\nworkflow: {profile: gitflow, production: stable, development: integration}\n",
+    )
+    .expect("classic policy");
+    let args = [
+        "workflow",
+        "plan",
+        "hotfix.finish",
+        "--config",
+        "policy.yaml",
+        "--json",
+    ];
+    let output = json(&arlott(root, &args, false), 0);
+    let steps = output["data"]["steps"].as_array().expect("steps");
+    let actions: Vec<_> = steps
+        .iter()
+        .map(|step| step["action"].as_str().expect("step action"))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "push",
+            "open-review",
+            "verify-review",
+            "merge",
+            "verify-landing",
+            "tag",
+            "back-merge"
+        ]
+    );
+    assert_eq!(steps[6]["branch"], "release/1.2.0");
+    git(root, &["branch", "release/2.0.0", &commit]);
+    assert_eq!(
+        json(&arlott(root, &args, false), 4)["diagnostics"][0]["key"],
+        "workflow.follow_up_ambiguous"
+    );
+}
+
+#[test]
+fn custom_matchers_require_priority_and_submit_uses_the_most_specific_role() {
+    let (checkout, commit) = detached();
+    let root = checkout.path();
+    git(root, &["branch", "stable", &commit]);
+    git(root, &["checkout", "-b", "work/ui-payment"]);
+    git(
+        root,
+        &[
+            "remote",
+            "add",
+            "publisher",
+            "https://example.invalid/fixture.git",
+        ],
+    );
+    let definition = r#"version: 1
+workflow:
+  profile: custom
+  roles:
+    stable: {name: stable}
+    work: {prefix: work/}
+    ui: {prefix: work/ui-, priority: 10}
+  transitions:
+    - {action: submit, source: ui, destination: stable, guards: [valid-history], steps: [push, open-review]}
+"#;
+    fs::write(root.join("policy.yaml"), definition).expect("custom policy");
+    let args = [
+        "workflow",
+        "plan",
+        "submit",
+        "--config",
+        "policy.yaml",
+        "--json",
+    ];
+    let data = json(&arlott(root, &args, false), 0);
+    assert_eq!(data["data"]["target"], "stable");
+    assert_eq!(data["data"]["steps"][0]["branch"], "work/ui-payment");
+    assert_eq!(data["data"]["steps"][1]["branch"], "stable");
+    git(root, &["checkout", "-b", "work/backend"]);
+    assert_eq!(
+        json(&arlott(root, &args, false), 4)["diagnostics"][0]["key"],
+        "workflow.source_role"
+    );
+    fs::write(
+        root.join("policy.yaml"),
+        definition.replace("priority: 10", "priority: 0"),
+    )
+    .expect("overlap policy");
+    assert_eq!(
+        json(&arlott(root, &args, false), 2)["diagnostics"][0]["key"],
+        "config.invalid"
+    );
+}
+
+#[test]
+fn direct_trunk_requires_explicit_enablement_and_staged_content() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    git(root, &["checkout", "main"]);
+    fs::write(
+        root.join("policy.yaml"),
+        "version: 1\nworkflow: {profile: trunk}\n",
+    )
+    .expect("trunk policy");
+    let args = [
+        "workflow",
+        "plan",
+        "trunk.commit",
+        "--config",
+        "policy.yaml",
+        "--json",
+    ];
+    assert_eq!(
+        json(&arlott(root, &args, false), 4)["diagnostics"][0]["key"],
+        "workflow.unknown_action"
+    );
+    fs::write(
+        root.join("policy.yaml"),
+        "version: 1\nworkflow: {profile: trunk, allowDirectTrunk: true}\n",
+    )
+    .expect("direct trunk policy");
+    assert_eq!(
+        json(&arlott(root, &args, false), 4)["diagnostics"][0]["key"],
+        "workflow.guard_blocked"
+    );
+    fs::write(root.join("feature.txt"), "staged feature").expect("new file");
+    git(root, &["add", "--", "feature.txt"]);
+    let index = fs::read(root.join(".git/index")).expect("index before");
+    let plan = json(&arlott(root, &args, false), 0);
+    assert_eq!(plan["data"]["steps"][0]["action"], "commit");
+    assert_eq!(plan["data"]["target"], "main");
+    assert_eq!(
+        fs::read(root.join(".git/index")).expect("index after"),
+        index
+    );
+}

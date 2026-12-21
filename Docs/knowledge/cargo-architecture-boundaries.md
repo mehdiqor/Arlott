@@ -16,7 +16,7 @@ Cargo can compile a dependency that points out of its architectural layer. Optio
 
 ## Decision and rationale
 
-[Workspace CI](../../.github/workflows/ci.yml) runs the [architecture check](../../scripts/check-architecture.mjs) against locked metadata with all features enabled. The allowlist identifies packages by manifest path. Domain has no allowed dependencies. Application may depend on Domain when it starts using domain types. Newly added workspace members require a policy entry. A normal build alone cannot enforce these boundaries.
+[Workspace CI](../../.github/workflows/ci.yml) runs the [architecture check](../../scripts/check-architecture.mjs) against locked metadata with all features enabled. The allowlist identifies workspace packages by manifest path and approved crates.io packages by source and name. Domain uses the approved regular-expression library for pure message rules. Application depends on Domain types. Newly added workspace members require a policy entry. A normal build alone cannot enforce these boundaries.
 
 ## Consequences and verification
 

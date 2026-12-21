@@ -32,8 +32,9 @@ Deliver an independently useful offline validator with an identical CI contract.
 - [x] **T07 · Add history traversal, review text checks and explicit exception boundaries.** R02 R05 · Requires T06.
   - Pass L03 and L05–L08, including shallow, divergent and ignored-source cases.
   - `cargo test --workspace --all-features --locked` passed on macOS ARM64, covering exact ranges, mixed empty messages, reftable parity, shallow and missing revisions, divergent ancestry, renamed targets and trusted exception boundaries. [History evidence](knowledge/git-shallow-history.md) · [Review evidence](knowledge/review-exception-boundaries.md).
-- [ ] **T08 · Compile five profiles to guarded actions and render plans.** R02 · Requires T05.
+- [x] **T08 · Compile five profiles to guarded actions and render plans.** R02 · Requires T05.
   - Snapshot allowed and rejected routes per profile, including overlapping custom matchers.
+  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Real checkout fixtures cover all five profiles, role conflicts, explicit trunk commits, ambiguous hotfix back-merges, ordered effects and unchanged repository bytes. See [guarded workflow plans](knowledge/guarded-workflow-plans.md).
 
 ## M3 · Execution and trust
 

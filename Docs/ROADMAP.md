@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **6 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T07 · R02 and R05 is verified locally. |
-| Next ready | T08 · Workflow profiles and guarded plans. T09 · Trust manifest and T33 · Desktop shell are also ready. |
+| Implementation | **7 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T08 · R02 is verified locally. |
+| Next ready | T09 · Trust manifests and redaction. T25 · Release planning and T33–T34 · Desktop foundations are also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T07 passed pinned history and review fixtures, including shallow and divergent graphs and narrowly scoped exceptions. [History](knowledge/git-shallow-history.md) · [review exceptions](knowledge/review-exception-boundaries.md). |
+| Latest update | T08 passed the five-profile read-only planning fixtures. M2 task checks pass locally. [Guarded plans](knowledge/guarded-workflow-plans.md). |
 
 ## Project preparation
 
@@ -39,7 +39,7 @@ Complete each milestone after its tasks and demonstration pass. The parallel tra
 Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](IMPLEMENTATION-PLAN.md) for individual task checkboxes and evidence. Some tasks serve several features.
 
 - [ ] R01 · Modular, offline Git checks · T03, T30
-- [ ] R02 · Five workflow profiles and transition rules · T07, T08, T15
+- [ ] R02 · Five workflow profiles and transition rules · T07, T08, T15 · [guarded plans](knowledge/guarded-workflow-plans.md)
 - [ ] R03 · YAML, JSON, schema and migration · T05 · [policy resolution](knowledge/configuration-policy-resolution.md)
 - [ ] R04 · GitHub, GitLab, Azure DevOps and Bitbucket adapters · T04, T18–T22, T24
 - [ ] R05 · Commit rules, Rust SDK, WASM and external plugins, Marketplace · T06, T07, T16, T17, T37 · [message policy](knowledge/commit-message-policy.md)

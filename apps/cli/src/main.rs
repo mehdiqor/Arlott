@@ -2,6 +2,7 @@ mod commit;
 mod config;
 mod history;
 mod output;
+mod workflow;
 
 use arlott_application::inspection;
 use arlott_git::{CancellationToken, Git};
@@ -39,6 +40,8 @@ enum Command {
     Config(config::Options),
     /// Build and check a commit message template.
     Commit(commit::Preview),
+    /// List and preview guarded workflow transitions.
+    Workflow(workflow::Options),
     /// Run offline checks.
     Validate {
         #[command(subcommand)]
@@ -65,6 +68,7 @@ impl Command {
             Self::Status => "status",
             Self::Commit(_) => "commit",
             Self::Config(options) => options.name(),
+            Self::Workflow(options) => options.name(),
             Self::Validate {
                 check: Check::Branch { .. },
             } => "validate branch",
@@ -169,6 +173,9 @@ async fn execute(
         Command::Validate {
             check: Check::Pr(options),
         } => return history::review(options, &directory, &git, cancel).await,
+        Command::Workflow(options) => {
+            return workflow::run(options, &directory, &git, cancel).await;
+        }
         Command::Status => inspection::status(&reader, &directory)
             .await
             .map(Report::Status),
