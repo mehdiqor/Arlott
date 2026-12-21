@@ -67,3 +67,17 @@ pub async fn validate_branch(
         finding,
     })
 }
+
+pub fn validate_commit<'a>(
+    message: &'a str,
+    policy: &arlott_domain::commit::Policy,
+) -> arlott_domain::commit::Report<'a> {
+    policy.validate(message)
+}
+
+pub fn preview_commit(
+    template: &arlott_domain::commit::Template,
+    policy: &arlott_domain::commit::Policy,
+) -> String {
+    template.render(policy.convention, policy.require_both_breaking_forms)
+}

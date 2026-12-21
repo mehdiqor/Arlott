@@ -27,6 +27,14 @@ Slash-separated verbs denote alternatives. Use `--repo PATH`, `--remote NAME`, `
 
 Use `--json` to emit the versioned result for doctor, status, branch validation, [configuration commands](CONFIGURATION.md) and command errors. Help and version use their text output. The internal commands run non-interactively and read repository state without writing it.
 
+## Commit messages and templates
+
+Run `arlott validate commit --file MESSAGE` for the same offline message rules used by the template preview. A worktree configuration supplies its commit policy when present. Use `--config PATH` to select a policy explicitly and `--trusted PATH` to enforce an independently supplied baseline. Standalone files work with the built-in policy and no Git installation.
+
+Run `arlott commit --preview --type feat --scope cli --subject "validate commit messages"` to render and check a template. In a terminal, omitting the type or subject opens the wizard. Supply both flags for JSON or non-interactive runs. Optional flags include `--body`, `--issue` and `--breaking DESCRIPTION`. The preview displays the proposed message and preserves HEAD, the index and working files.
+
+The Conventional and custom presets accept a header marker or a breaking trailer. A stricter project can require both forms for a breaking commit. The Angular-style preset adds type, body and summary checks. The Gitmoji preset takes a Unicode intention or shortcode and uses breaking trailers. [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), [Angular guidelines](https://github.com/angular/angular/blob/main/contributing-docs/commit-message-guidelines.md), [Gitmoji specification](https://gitmoji.dev/specification)
+
 ## Stable output v1
 
 ```json

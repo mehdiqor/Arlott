@@ -9,6 +9,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | CLI and CI | [Require an explicit source branch on detached HEAD](cli-branch-context.md) | Verified | R01, R12, T03, L01, L02 |
 | Distribution and providers | [Packaging and provider preflight](packaging-provider-preflight.md) | Partial verification | R04, R06, R16, T04 |
 | Configuration | [Resolve both formats through one policy schema](configuration-policy-resolution.md) | Verified | R03, T05 |
+| Commit validation | [Evaluate breaking syntax and required scope independently](commit-message-policy.md) | Verified | R05, T06, L05 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |

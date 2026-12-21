@@ -1,3 +1,4 @@
+mod commit;
 mod config;
 mod output;
 
@@ -35,6 +36,8 @@ enum Command {
     Status,
     /// Validate, inspect or preview migration of configuration.
     Config(config::Options),
+    /// Build and check a commit message template.
+    Commit(commit::Preview),
     /// Run offline checks.
     Validate {
         #[command(subcommand)]
@@ -46,6 +49,8 @@ enum Command {
 enum Check {
     /// Validate the current branch or an explicit branch name from CI.
     Branch { name: Option<String> },
+    /// Validate a commit message file.
+    Commit(commit::Validate),
 }
 
 impl Command {
@@ -53,10 +58,14 @@ impl Command {
         match self {
             Self::Doctor => "doctor",
             Self::Status => "status",
+            Self::Commit(_) => "commit",
             Self::Config(options) => options.name(),
             Self::Validate {
                 check: Check::Branch { .. },
             } => "validate branch",
+            Self::Validate {
+                check: Check::Commit(_),
+            } => "validate commit",
         }
     }
 }
@@ -89,11 +98,16 @@ async fn main() -> ExitCode {
         }
     };
 
-    let Some(command) = cli.command else {
+    let Some(mut command) = cli.command else {
         let mut help = Cli::command();
         return print_result(help.print_help(), 0);
     };
 
+    if let Command::Commit(options) = &mut command
+        && let Err(error) = options.fill_interactive(cli.non_interactive || cli.json)
+    {
+        return report_exit(Report::error(Some("commit"), error), cli.json);
+    }
     let cancellation = CancellationToken::new();
     let work = execute(command, cli.repo, &cancellation);
     tokio::pin!(work);
@@ -132,6 +146,12 @@ async fn execute(
             .await
             .map(Report::Doctor),
         Command::Config(options) => return config::run(options, &directory, &git, cancel).await,
+        Command::Commit(options) => {
+            return commit::preview(options, &directory, &git, cancel).await;
+        }
+        Command::Validate {
+            check: Check::Commit(options),
+        } => return commit::validate(options, &directory, &git, cancel).await,
         Command::Status => inspection::status(&reader, &directory)
             .await
             .map(Report::Status),

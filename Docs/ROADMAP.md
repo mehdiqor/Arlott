@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **4 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T05 · R03 is verified locally. |
-| Next ready | T06 · Commit messages and presets. T08 · Workflow profiles, T09 · Trust manifest and T33 · Desktop shell are also ready. |
+| Implementation | **5 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T06 · R05 is verified locally. |
+| Next ready | T07 · History, review text and exceptions. T08 · Workflow profiles, T09 · Trust manifest and T33 · Desktop shell are also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T05 passed the YAML and JSON configuration fixtures, trusted baseline protection and migration previews. [The policy resolution note](knowledge/configuration-policy-resolution.md) records the verified scope. |
+| Latest update | T06 passed commit parser, policy and template preview checks. [The message policy note](knowledge/commit-message-policy.md) records the breaking syntax and index protection. |
 
 ## Project preparation
 
@@ -42,7 +42,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 - [ ] R02 · Five workflow profiles and transition rules · T07, T08, T15
 - [ ] R03 · YAML, JSON, schema and migration · T05 · [policy resolution](knowledge/configuration-policy-resolution.md)
 - [ ] R04 · GitHub, GitLab, Azure DevOps and Bitbucket adapters · T04, T18–T22, T24
-- [ ] R05 · Commit rules, Rust SDK, WASM and external plugins, Marketplace · T06, T07, T16, T17, T37
+- [ ] R05 · Commit rules, Rust SDK, WASM and external plugins, Marketplace · T06, T07, T16, T17, T37 · [message policy](knowledge/commit-message-policy.md)
 - [ ] R06 · Native installers and package channels · T04, T31, T32
 - [ ] R07 · Version planning, changelogs, release and back-merge · T25, T28
 - [ ] R08 · Monorepo dependency analysis and safe manifest edits · T26, T27

@@ -63,6 +63,14 @@ hooks:
 5. Produce a deterministic normalized model, source locations and digest. Show redacted values and winning source via `config show --explain`. Preserve the actual file on validation failure.
 6. Migration previews a diff, requires consent, writes atomically with a backup and revalidates. Refuse newer unknown versions. Do not lose YAML comments silently.
 
+## Commit policy options
+
+The `commits` section selects `conventional`, `angular`, `gitmoji` or `custom`. `types` and `scopes` set allowed names and `requireScope` makes scopes mandatory. Separate multiple scopes with commas. `maxSubjectLength` counts Unicode code points. `requireBody` and `requiredTrailers` add independent checks. `breaking: both` requires the header marker and a trailer for a breaking commit in presets that support a header marker. The default `either` accepts both formats independently.
+
+`validation.commitMessage` sets the severity for message findings. `validation.issueReference` sets the severity for a missing issue match. `requireIssue: true` makes that check an error. The default matcher recognizes common project issue identifiers and numbered references. Set `issuePattern` to a Rust regular expression to select a project-specific format. Issue verification here is local syntax matching.
+
+With `inferScope: true`, a template preview can use the common top-level directory of all staged paths. Mixed directories and root-level files leave scope for explicit selection.
+
 ## Extension sections
 
 | Path | Contract |

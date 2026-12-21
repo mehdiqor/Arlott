@@ -110,6 +110,19 @@
         "requireIssue": {
           "type": "boolean"
         },
+        "breaking": {
+          "enum": ["either", "both"]
+        },
+        "requireBody": {
+          "type": "boolean"
+        },
+        "inferScope": {
+          "type": "boolean"
+        },
+        "requiredTrailers": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
         "issuePattern": {
           "type": "string",
           "minLength": 1

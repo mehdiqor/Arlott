@@ -487,3 +487,110 @@ fn config_show_replaces_arrays_and_redacts_executable_arguments_and_plugin_optio
     );
     assert!(!contents(&output.stdout).contains("synthetic-arg"));
 }
+
+#[test]
+fn validates_commit_files_offline_and_reports_explicitly_stricter_rules() {
+    let directory = tempfile::tempdir().expect("disposable directory");
+    let root = directory.path();
+    let message = root.join("commit.txt");
+    let input = "feat!: تغییر قرارداد\r\n";
+    fs::write(&message, input).expect("message fixture");
+    let args = ["validate", "commit", "--file", "commit.txt", "--json"];
+    let normal = json(&arlott(root, &args, true), 0);
+    assert_eq!(normal["data"]["breakingHeader"], true);
+    assert_eq!(normal["data"]["breakingFooter"], false);
+
+    fs::write(
+        root.join("policy.yaml"),
+        "version: 1\nworkflow: {profile: gitflow}\n\
+commits: {requireScope: true, breaking: both, requireIssue: true, issuePattern: 'ARL-[0-9]+'}\n",
+    )
+    .expect("strict policy fixture");
+    let strict = [
+        "validate",
+        "commit",
+        "--file",
+        "commit.txt",
+        "--config",
+        "policy.yaml",
+        "--json",
+    ];
+    let report = json(&arlott(root, &strict, true), 1);
+    assert_eq!(report["findings"][0]["ruleId"], "commit.scope.required");
+    assert_eq!(report["findings"][1]["ruleId"], "commit.breaking.forms");
+    assert_eq!(report["findings"][2]["ruleId"], "commit.issue");
+    assert_eq!(
+        fs::read_to_string(&message).expect("unchanged fixture"),
+        input
+    );
+
+    fs::write(
+        &message,
+        "feat(api)!: تغییر قرارداد\n\nBREAKING CHANGE: replace the endpoint\nRefs: ARL-42\n",
+    )
+    .expect("full strict fixture");
+    let accepted = json(&arlott(root, &strict, true), 0);
+    assert_eq!(accepted["data"]["scopes"], serde_json::json!(["api"]));
+    assert_eq!(accepted["data"]["breakingFooter"], true);
+}
+
+#[test]
+fn previews_a_commit_from_staged_scope_without_mutating_the_checkout() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    fs::create_dir(root.join("checkout")).expect("source directory");
+    fs::write(root.join("checkout/new file.txt"), "fixture").expect("candidate file");
+    fs::write(root.join("arlott.yaml"), "version: 1\nworkflow: {profile: gitflow}\ncommits: {inferScope: true, requireScope: true, breaking: both}\n").expect("policy");
+    git(root, &["add", "--", "checkout/new file.txt"]);
+    let index = fs::read(root.join(".git/index")).expect("read initial index");
+    let head = fs::read(root.join(".git/HEAD")).expect("read initial HEAD");
+    let arguments = [
+        "commit",
+        "--preview",
+        "--type",
+        "feat",
+        "--subject",
+        "improve checkout",
+        "--issue",
+        "#17",
+        "--breaking",
+        "use the new checkout path",
+        "--json",
+    ];
+    let preview = json(&arlott(root, &arguments, false), 0);
+    assert_eq!(preview["data"]["scopes"], serde_json::json!(["checkout"]));
+    assert_eq!(
+        preview["data"]["message"],
+        "feat(checkout)!: improve checkout\n\nBREAKING CHANGE: use the new checkout path\nRefs: #17"
+    );
+    assert_eq!(
+        fs::read(root.join(".git/index")).expect("read final index"),
+        index
+    );
+    assert_eq!(
+        fs::read(root.join(".git/HEAD")).expect("read final HEAD"),
+        head
+    );
+    let no_prompt = arlott(root, &["commit", "--preview", "--json"], false);
+    assert_eq!(
+        json(&no_prompt, 2)["diagnostics"][0]["key"],
+        "invocation.invalid"
+    );
+
+    let no_preview = arlott(
+        root,
+        &[
+            "commit",
+            "--type",
+            "feat",
+            "--subject",
+            "improve checkout",
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(
+        json(&no_preview, 2)["diagnostics"][0]["key"],
+        "invocation.invalid"
+    );
+}

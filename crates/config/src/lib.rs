@@ -1,5 +1,6 @@
 //! Bounded configuration readers and versioned, offline policy validation.
 
+mod commit;
 mod parse;
 mod rules;
 
@@ -222,6 +223,18 @@ pub fn resolve(
     let mut effective = sources;
     merge(&mut model, &raw, "", &provenance, &mut effective);
     rules::validate(&model, &effective, &document.path)?;
+    if let Some(pattern) = model
+        .pointer("/commits/issuePattern")
+        .and_then(Value::as_str)
+        && arlott_domain::commit::Policy::issue_pattern(pattern).is_err()
+    {
+        return Err(ConfigError::invalid(
+            location(&effective, "/commits/issuePattern", &document.path),
+            "/commits/issuePattern",
+            "invalid issue expression",
+            "Use a bounded Rust regular expression.",
+        ));
+    }
     if let Some(baseline) = &baseline {
         rules::protect(&model, &effective, baseline, &document.path)?;
     }

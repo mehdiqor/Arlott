@@ -23,6 +23,15 @@ pub(crate) fn validate(
 ) -> Result<(), ConfigError> {
     let context = Context { sources, file };
     workflow(value, &context)?;
+    if value.pointer("/commits/convention").and_then(Value::as_str) == Some("gitmoji")
+        && value.pointer("/commits/breaking").and_then(Value::as_str) == Some("both")
+    {
+        return Err(context.error(
+            "/commits/breaking",
+            "Gitmoji uses footer-only breaking changes",
+            "Use either for the Gitmoji preset or select a preset with a header marker.",
+        ));
+    }
     hooks(value, &context)?;
     paths(value, &context)?;
     for (name, merge) in value
@@ -294,7 +303,32 @@ pub(crate) fn protect(
             return Err(reject(&pointer(&path, "requiredChecks")));
         }
     }
+    for path in ["/commits/convention", "/commits/issuePattern"] {
+        if value.pointer(path) != trusted.pointer(path) {
+            return Err(reject(path));
+        }
+    }
+    for field in ["types", "scopes"] {
+        let path = pointer("/commits", field);
+        let allowed: BTreeSet<&str> = strings(&trusted["commits"][field]).collect();
+        let current: BTreeSet<&str> = strings(&value["commits"][field]).collect();
+        if !allowed.is_empty() && (current.is_empty() || !current.is_subset(&allowed)) {
+            return Err(reject(&path));
+        }
+    }
+    let trailers: BTreeSet<&str> = strings(&value["commits"]["requiredTrailers"]).collect();
+    if strings(&trusted["commits"]["requiredTrailers"]).any(|trailer| !trailers.contains(trailer)) {
+        return Err(reject("/commits/requiredTrailers"));
+    }
     for (path, weakened) in [
+        (
+            "/commits/requireBody",
+            trusted["commits"]["requireBody"] == true && value["commits"]["requireBody"] != true,
+        ),
+        (
+            "/commits/breaking",
+            trusted["commits"]["breaking"] == "both" && value["commits"]["breaking"] != "both",
+        ),
         (
             "/commits/requireScope",
             trusted["commits"]["requireScope"] == true && value["commits"]["requireScope"] != true,

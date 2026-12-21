@@ -58,6 +58,41 @@ impl Git {
         snapshot::text_line(&self.checked(cwd, &["--version"], cancel).await?, "version")
     }
 
+    pub async fn staged_paths(
+        &self,
+        location: &RepositoryLocation,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Vec<u8>>, GitError> {
+        let Some(cwd) = &location.worktree else {
+            return Ok(Vec::new());
+        };
+        let paths = self
+            .checked(
+                cwd,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "diff",
+                    "--cached",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    "--",
+                ],
+                cancel,
+            )
+            .await?;
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let paths = paths
+            .strip_suffix(b"\0")
+            .ok_or(GitError::InvalidOutput("staged path terminator"))?;
+        Ok(paths.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
+    }
+
     pub async fn discover(
         &self,
         cwd: &Path,

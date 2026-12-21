@@ -2,6 +2,7 @@ use arlott_application::{
     git::{Head, ReadError, RepositorySnapshot},
     inspection::{BranchReport, InspectionError},
 };
+use arlott_domain::commit::{Finding, Severity};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
@@ -106,6 +107,11 @@ pub(super) enum Report {
     Doctor(String),
     Status(RepositorySnapshot),
     Branch(BranchReport),
+    Commit {
+        command: &'static str,
+        data: Value,
+        findings: Vec<Finding>,
+    },
     Config {
         command: &'static str,
         data: Value,
@@ -128,6 +134,13 @@ impl Report {
         match self {
             Self::Error { diagnostic, .. } => diagnostic.exit,
             Self::Branch(report) if report.finding.is_some() => 1,
+            Self::Commit { findings, .. }
+                if findings
+                    .iter()
+                    .any(|finding| finding.severity == Severity::Error) =>
+            {
+                1
+            }
             _ => 0,
         }
     }
@@ -169,6 +182,23 @@ impl Report {
                     json!(findings.into_iter().collect::<Vec<_>>()),
                     json!([]),
                 )
+            }
+            Self::Commit {
+                command,
+                data,
+                findings,
+            } => {
+                let findings: Vec<_> = findings
+                    .iter()
+                    .map(|finding| {
+                        json!({
+                            "ruleId": finding.rule,
+                            "severity": finding.severity.as_str(),
+                            "suggestion": finding.remedy,
+                        })
+                    })
+                    .collect();
+                (Some(*command), data.clone(), json!(findings), json!([]))
             }
             Self::Config { command, data } => (Some(*command), data.clone(), json!([]), json!([])),
             Self::Error {
@@ -245,6 +275,24 @@ impl Report {
                 } else {
                     writeln!(writer, "Branch {:?} passed", report.branch)
                 }
+            }
+            Self::Commit { data, findings, .. } => {
+                if let Some(message) = data["message"].as_str() {
+                    writeln!(writer, "{message}")?;
+                }
+                if findings.is_empty() && data["preview"] == false {
+                    writeln!(writer, "Commit message passed")?;
+                }
+                for finding in findings {
+                    writeln!(
+                        writer,
+                        "{} {}. {}",
+                        finding.severity.as_str(),
+                        finding.rule,
+                        finding.remedy
+                    )?;
+                }
+                Ok(())
             }
             Self::Config { data, .. } => writeln!(writer, "{data:#}"),
             Self::Error { .. } => Ok(()),

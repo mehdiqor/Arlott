@@ -25,9 +25,10 @@ Deliver an independently useful offline validator with an identical CI contract.
 
 - [x] **T05 · Implement schema, readers, provenance and migration preview.** R03 · Requires T03.
   - Pass equivalent input and invalid-policy fixtures in CONFIGURATION. Show a field-specific migration diff.
-  - `cargo test -p arlott --test read_only --locked` passed on macOS ARM64. Configuration fixtures verify identical YAML and JSON policy digests, field-level provenance and diagnostics, layered preferences, rejected policy relaxation, redaction and a read-only migration diff. See [policy resolution](knowledge/configuration-policy-resolution.md).
-- [ ] **T06 · Add message parser, presets, scopes, issue rules and template wizard.** R05 · Requires T05.
+  - `cargo test -p arlott --test read_only --locked` passed on macOS ARM64. Configuration fixtures verify identical YAML and JSON policy digests, field-level provenance and diagnostics, layered preferences, rejected policy relaxation, redaction and a read-only migration diff. See [policy resolution](knowledge/configuration-policy-resolution.md). [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50909422855) passed on all three targets.
+- [x] **T06 · Add message parser, presets, scopes, issue rules and template wizard.** R05 · Requires T05.
   - Exercise both valid breaking syntaxes and optional stricter presets. Never alter staged content during preview.
+  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Domain and CLI fixtures cover both forms, configurable rules, CRLF, Gitmoji, Angular-style checks, issue validation and byte-for-byte HEAD and index preservation during preview. The wizard also passed a disposable pseudo-terminal run. See the [message policy note](knowledge/commit-message-policy.md).
 - [ ] **T07 · Add history traversal, review text checks and explicit exception boundaries.** R02 R05 · Requires T06.
   - Pass L03 and L05–L08, including shallow, divergent and ignored-source cases.
 - [ ] **T08 · Compile five profiles to guarded actions and render plans.** R02 · Requires T05.
