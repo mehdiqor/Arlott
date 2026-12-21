@@ -9,8 +9,9 @@ Build a read-only path from the terminal to a real Git repository. Prove process
 - [x] **T01 · Pin Rust and frontend toolchains, establish the Cargo workspace and architecture tests.** R17.
   - A deliberately forbidden reference fails CI. Restore and build from a clean checkout.
   - [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50813612915) passed locked restore, formatting, build, Clippy, workspace tests and the forbidden-edge regression on clean Linux, Windows and macOS runners for `e7c27ed`. The [architecture verification note](knowledge/cargo-architecture-boundaries.md) records how to reproduce the rejection.
-- [ ] **T02 · Implement hybrid gitoxide reads, Git CLI fallback and writes, discovery, process cancellation and repository snapshot.** R13 · Requires T01.
+- [x] **T02 · Implement hybrid gitoxide reads, Git CLI fallback and writes, discovery, process cancellation and repository snapshot.** R13 · Requires T01.
   - Exercise missing Git, detached, unborn, bare and linked checkouts. Preserve stderr and terminate timed-out children.
+  - `cargo test -p arlott-git --locked` passed on macOS ARM64 with Git 2.48.1. The fixtures also cover pinned commit parity, reftable, SHA-256, missing objects, ref creation with an existing destination and output limits. See the [snapshot note](knowledge/git-snapshot-observation.md).
 - [ ] **T03 · Ship the first internal slice with help, doctor, status and validate branch.** R01 R12 · Requires T02.
   - Run L01–L02 and compare JSON with text. No write to the checkout or global config.
 - [ ] **T04 · Prototype registry packaging and provider evidence retrieval in disposable environments.** R04 R06 R16 · Requires T01.

@@ -5,6 +5,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Area | Note | Status | Related work |
 |---|---|---|---|
 | Git and CI | [Why incomplete history must block a required check](git-shallow-history.md) | Legacy finding and design decision | R13, T02, T07, L03, L07 |
+| Git backend | [Keep Git observations tied to the selected checkout](git-snapshot-observation.md) | Verified | R13, T02 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |

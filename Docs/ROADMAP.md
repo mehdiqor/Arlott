@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **1 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T01 · R17 is verified. |
-| Next ready | T02 · Hybrid Git backend and repository snapshot. T04 · Packaging and provider probes is also ready. |
-| Blockers | No blocker recorded for T02. Provider and signing access remain unverified for later tasks. |
-| Latest update | T01 completed. [Workspace CI](https://github.com/mehdiqor/Arlott/actions/runs/50813612915) passed every step on Linux, Windows and macOS for `e7c27ed`. See the [architecture verification note](knowledge/cargo-architecture-boundaries.md). |
+| Implementation | **2 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T02 · R13 is verified locally. |
+| Next ready | T03 · Internal read-only CLI. T04 · Packaging and provider probes is also ready. |
+| Blockers | No blocker recorded for T03. Provider and signing access remain unverified for T04. |
+| Latest update | T02 passed the Git adapter fixtures on macOS ARM64. [The snapshot note](knowledge/git-snapshot-observation.md) records the supported read paths and drift checks. |
 
 ## Project preparation
 
@@ -50,7 +50,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 - [ ] R10 · Independent hook manager and task runner · T12, T13 · [ownership](knowledge/hook-ownership.md)
 - [ ] R11 · Trust grants, credentials and redaction · T09, T16, T38, T41
 - [ ] R12 · CLI, TUI and automation contracts · T03, T29
-- [ ] R13 · Hybrid Git engine and snapshot correctness · T02, T34 · [history pitfalls](knowledge/git-shallow-history.md)
+- [ ] R13 · Hybrid Git engine and snapshot correctness · T02, T34 · [snapshot and fallbacks](knowledge/git-snapshot-observation.md), [history pitfalls](knowledge/git-shallow-history.md)
 - [ ] R14 · Worktree creation, isolation and cleanup · T14
 - [ ] R15 · PR lifecycle, provider approvals and protected merges · T18–T24, T28
 - [ ] R16 · SQLite journal and remote handoff · T04, T10, T23

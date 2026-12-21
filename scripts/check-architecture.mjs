@@ -4,6 +4,11 @@ import { join } from 'node:path';
 const allowedDependencies = new Map([
   ['crates/domain/Cargo.toml', []],
   ['crates/application/Cargo.toml', ['crates/domain/Cargo.toml']],
+  ['crates/git/Cargo.toml', ['crates/application/Cargo.toml']],
+]);
+
+const allowedRegistryDependencies = new Map([
+  ['arlott-git', new Set(['command-group', 'gix', 'tempfile', 'thiserror', 'tokio', 'tokio-util'])],
 ]);
 
 const cargo = spawnSync(
@@ -39,7 +44,10 @@ for (const memberId of metadata.workspace_members) {
 
   for (const dependencyId of nodes.get(memberId).dependencies) {
     const dependency = packages.get(dependencyId);
-    if (!allowed.has(join(dependency.manifest_path))) {
+    const approvedRegistryPackage =
+      dependency.source === 'registry+https://github.com/rust-lang/crates.io-index' &&
+      allowedRegistryDependencies.get(member.name)?.has(dependency.name);
+    if (!allowed.has(join(dependency.manifest_path)) && !approvedRegistryPackage) {
       console.error(`Forbidden dependency: ${member.name} -> ${dependency.name}`);
       process.exitCode = 1;
     }
