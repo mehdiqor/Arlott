@@ -17,6 +17,7 @@ Build a read-only path from the terminal to a real Git repository. Prove process
   - `cargo test -p arlott --test read_only --locked` passed on macOS ARM64. The executable fixtures compare JSON and text exit conditions and Git facts, check help with Git absent, and compare fixture checkout and config bytes before and after command execution.
 - [ ] **T04 · Prototype registry packaging and provider evidence retrieval in disposable environments.** R04 R06 R16 · Requires T01.
   - Document per-target blockers, PR identity, supported scopes and checkpoint permissions before locking interfaces.
+  - Partial. [Preflight evidence](knowledge/packaging-provider-preflight.md) records clean workspace package verification, local install and checkpoint races, public read observations and documented scopes. Hosted sandbox permissions, registry ownership and native staging remain open.
 
 ## M2 · Policy and validation
 

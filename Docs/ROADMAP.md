@@ -8,10 +8,10 @@
 |---|---|
 | Stage | M1 foundation implementation started. |
 | Implementation | **3 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T03 · R01 and R12 is verified locally. |
-| Next ready | T04 · Packaging and provider probes. T05 · Configuration and T33 · Desktop shell are also ready. |
-| Blockers | Provider sandbox access and package channel prerequisites remain unverified for T04. |
-| Latest update | T03 passed L01 and L02 with text and JSON output. [The branch context note](knowledge/cli-branch-context.md) records the explicit CI input and failure modes. |
+| Active development | T04 · R04, R06 and R16 is partially verified. Hosted and native qualification remain open. |
+| Next ready | T05 · Configuration schema and readers. T33 · Desktop shell is also ready. |
+| Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
+| Latest update | T04 verified workspace packaging, isolated CLI install and a local checkpoint race. [The preflight note](knowledge/packaging-provider-preflight.md) records provider and target evidence. |
 
 ## Project preparation
 
@@ -61,7 +61,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 ## Discoveries and scope changes
 
-No untriaged items. Replace this line with an unchecked entry when work is found. Include a stable ID, module, status, reason, dependencies, expected result and evidence or next action. Preserve deferred and completed decisions with their rationale. Keep proposals outside delivery totals until accepted.
+- [ ] D01 · Distribution · Proposed. Cargo archives omit both repository license texts. Include both texts and complete publish metadata in every first-party package. Verify clean archive contents before qualifying T31. Depends on T04 and the staging package layout. [Evidence](knowledge/packaging-provider-preflight.md).
 
 ## Parallel desktop track
 
