@@ -1,0 +1,46 @@
+# Version planning and publication
+
+## Compute a reproducible plan
+
+1. Pin head, release line, selected projects and configuration digest. Find the latest eligible reachable tag for each namespace by version precedence. Require an initial baseline if none exists. Exclude unrelated lines and prereleases unless explicitly selected.
+2. Map both sides of renames, additions and deletions to project roots. Require ownership rules for shared build files and overlapping globs. A cross-project commit applies to each affected project. Display unmatched paths.
+3. Derive proposed bumps from reviewed final messages. Default breaking changes to major, features to minor and fixes to patch. Apply the largest relevant change. Make pre-1.0 behavior, reverts, docs, performance and no-release types explicit. Use [SemVer](https://semver.org/) precedence, configured calendar format with timezone and counter, or validated manual versions. Support alpha, beta, rc and custom channels.
+4. Build a dependency graph with edge type, source manifest and supported constraint syntax. Compute bumps to a fixed point using the original baseline. Promote dependents once when their range excludes the proposed version. Treat cycles as a group or stop with the cycle trace. Plan publication in dependency order.
+5. Fixed uses one shared bump. Independent computes per project. Grouped shares a bump inside named groups. Require unique tag templates and explicit maintenance lines. Reject a lower version on the selected line or a tag already pointing elsewhere.
+
+```yaml
+monorepo:
+  strategy: independent
+  projects:
+    - name: shared
+      path: packages/shared
+      versionFile: package.json
+      tagPattern: "shared/v{version}"
+    - name: web
+      path: apps/web
+      versionFile: package.json
+      tagPattern: "web/v{version}"
+```
+
+## Golden example
+
+A breaking change moves shared from 1.2.0 to 2.0.0. Web 2.4.1 requires ^1.2.0. With a configured patch-on-range-change policy, preview ^2.0.0 and web 2.4.2. A worker already allowing both majors stays unchanged. Require compatibility tests before applying a major dependency update. If the range cannot be interpreted, report its file and stop.
+
+## Edit contract
+
+| Adapter | Inspect and edit boundary |
+|---|---|
+| .NET | Literal versions in project XML, Directory.Build.props, Directory.Packages.props and nuspec. Resolve central ownership. Flag computed MSBuild values. |
+| Node | package.json dependencies and workspace references. Preserve protocol and range style. |
+| Python / Rust | pyproject.toml and Cargo.toml with explicit supported version fields. Detect dynamic versions and workspace inheritance. |
+| Java | Literal properties in pom.xml and gradle.properties. Reject ambiguous parent overrides. |
+| PHP / Dart | composer.json and pubspec.yaml. Preserve absent optional version fields unless opted in. |
+| Generic | Explicit path and field selectors for JSON, YAML, XML, TOML or one matched text span. Require exactly one match. |
+
+Each adapter reports discovery, confidence, read and write support. Never execute project builds to discover a value. Generate minimal patches preserving whitespace, encoding and line endings. Show the complete diff including changelog and lockfile implications. Run a lockfile tool only with content trust and explicit permission. If a required lock cannot be regenerated and checked, block publication.
+
+## Finish and recover
+
+Stage edits in temporary files, check original hashes before replacing, journal per-file changes and validate by rereading. On failure restore only unchanged tool-owned writes. Pause on user edits. Create a release commit from the planned paths only. Generate per-project CHANGELOG.md and aggregate notes grouped by breaking, features and fixes, deduplicating by review or commit identity.
+
+Verify approval, landed revision and tag target before creating an annotated or signed tag. Never downgrade required signing. Publish notes through the provider where supported and record the URL or manual evidence. Complete required return merges and cleanup. A rerun verifies existing effects and skips identical content. Conflicting tag, missing signing key, partial push or uncertain provider response leaves a recoverable operation. Publishing arbitrary user packages requires a separate authorized pipeline.

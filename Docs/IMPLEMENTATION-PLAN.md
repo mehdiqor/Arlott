@@ -1,0 +1,135 @@
+# Implementation backlog
+
+Follow task prerequisites across milestones. R IDs link to [requirements](REQUIREMENTS.md) and L IDs to [legacy evidence](LEGACY-ANALYSIS.md). Each checkbox includes its acceptance condition. All items are planned work.
+
+## M1 · Foundation
+
+Build a read-only path from the terminal to a real Git repository. Prove process failure cannot look like success.
+
+- [ ] **T01 · Pin Rust and frontend toolchains, establish the Cargo workspace and architecture tests.** R17 · Start here.
+  - A deliberately forbidden reference fails CI. Restore and build from a clean checkout.
+- [ ] **T02 · Implement hybrid gitoxide reads, Git CLI fallback and writes, discovery, process cancellation and repository snapshot.** R13 · Requires T01.
+  - Exercise missing Git, detached, unborn, bare and linked checkouts. Preserve stderr and terminate timed-out children.
+- [ ] **T03 · Ship the first internal slice with help, doctor, status and validate branch.** R01 R12 · Requires T02.
+  - Run L01–L02 and compare JSON with text. No write to the checkout or global config.
+- [ ] **T04 · Prototype registry packaging and provider evidence retrieval in disposable environments.** R04 R06 R16 · Requires T01.
+  - Document per-target blockers, PR identity, supported scopes and checkpoint permissions before locking interfaces.
+
+## M2 · Policy and validation
+
+Deliver an independently useful offline validator with an identical CI contract.
+
+- [ ] **T05 · Implement schema, readers, provenance and migration preview.** R03 · Requires T03.
+  - Pass equivalent input and invalid-policy fixtures in CONFIGURATION. Show a field-specific migration diff.
+- [ ] **T06 · Add message parser, presets, scopes, issue rules and template wizard.** R05 · Requires T05.
+  - Exercise both valid breaking syntaxes and optional stricter presets. Never alter staged content during preview.
+- [ ] **T07 · Add history traversal, review text checks and explicit exception boundaries.** R02 R05 · Requires T06.
+  - Pass L03 and L05–L08, including shallow, divergent and ignored-source cases.
+- [ ] **T08 · Compile five profiles to guarded actions and render plans.** R02 · Requires T05.
+  - Snapshot allowed and rejected routes per profile, including overlapping custom matchers.
+
+## M3 · Execution and trust
+
+Establish the safety boundary before any automatic writes.
+
+- [ ] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
+  - Changing script bytes or dependencies blocks execution. A canary credential never appears in output or storage.
+- [ ] **T10 · Create SQLite migrations, journal and compare-and-swap updates.** R16 · Requires T04.
+  - Upgrade a populated prior fixture. Crash during a transaction and recover one valid revision.
+- [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.
+  - Kill before and after each local write. Rerun without duplicate effects. Preserve user edits.
+- [ ] **T12 · Install owned dispatchers and recovery-aware removal.** R10 · Requires T09, T11.
+  - Pass L04, coexistence, repeated install, external edits and missing tool tests.
+- [ ] **T13 · Run hook task graphs and forward Git events.** R10 · Requires T12.
+  - Verify multiple pre-push records, partial staging, writer serialization, timeout and parallel output order.
+
+## M4 · Local workflows and extensions
+
+Complete a feature and an urgent fix offline with real Git.
+
+- [ ] **T14 · Add worktree registry, path checks, open and cleanup.** R14 · Requires T11.
+  - Keep a dirty feature intact through a hotfix. Block removal of changed or locked worktrees.
+- [ ] **T15 · Execute start, commit, sync, finish and conflict recovery.** R02 R09 · Requires T07, T14.
+  - Test fast-forward, explicit merge, squash, rebase and rejected protected target. Confirm only agreed refs changed.
+- [ ] **T16 · Build Rust SDK, WASM and external host protocols, registry and Marketplace.** R05 R11 · Requires T09, T11.
+  - Run the external ticket-rule exercise including crash, version mismatch and digest changes.
+- [ ] **T17 · Expose extension points and validate returned plans.** R05 · Requires T16.
+  - Contract-test every extension type in PLUGIN-SDK with a good response and a rejected response.
+
+## M5 · Review and remote recovery
+
+Run protected review workflows across all four providers and two machines.
+
+- [ ] **T18 · Implement capability discovery and shared lifecycle contract.** R04 R15 · Requires T04, T15.
+  - Unknown checks block completion. Simulate create timeout and reconcile by exact review identity.
+- [ ] **T19 · Implement GitHub adapter and CI event translation.** R04 R15 · Requires T18.
+  - Run provider contract suite against fixtures and authorized sandbox. Record review, changed head, blocked merge and landed revision.
+- [ ] **T20 · Implement GitLab adapter and CI event translation.** R04 R15 · Requires T18.
+  - Run provider contract suite against fixtures and authorized sandbox. Record review, changed head, blocked merge and landed revision.
+- [ ] **T21 · Implement Azure DevOps adapter and CI event translation.** R04 R15 · Requires T18.
+  - Run provider contract suite against fixtures and authorized sandbox. Record review, changed head, blocked merge and landed revision.
+- [ ] **T22 · Implement Bitbucket adapter and CI event translation.** R04 R15 · Requires T18.
+  - Run provider contract suite against fixtures and authorized sandbox. Record review, changed head, blocked merge and landed revision.
+- [ ] **T23 · Implement remote checkpoints, inference and handoff.** R16 R15 · Requires T10, T18.
+  - Recover on a second clone, race two resumptions and reject forged or contradictory evidence.
+- [ ] **T24 · Run protected feature finish across all providers.** R04 R15 · Requires T19, T20, T21, T22, T23.
+  - Record four successful lifecycles and four negative tests for insufficient permissions.
+
+## M6 · Releases
+
+Publish a multi-project release and recover safely from partial completion.
+
+- [ ] **T25 · Resolve version baselines, channels, conventional bumps and changelogs.** R07 · Requires T07, T08.
+  - Verify prerelease ordering, manual and calendar versions, separate maintenance lines and annotated tags.
+- [ ] **T26 · Build project discovery and dependency propagation.** R08 · Requires T25.
+  - Pass fixed, grouped and independent examples. Explain every change and identify cycles.
+- [ ] **T27 · Implement manifest adapters and transactional edit plan.** R08 · Requires T11, T26.
+  - For each supported adapter compare golden diffs, untouched formatting, stale file protection and lockfile behavior.
+- [ ] **T28 · Coordinate protected release, signed tags, notes and return reviews.** R07 R15 · Requires T24, T27.
+  - Run the simultaneous hotfix case from WORKFLOWS, inject timeout after publishing and verify no duplicate tag or review.
+
+## M7 · Interface and release qualification
+
+Certify the complete experience on supported platforms before making a public release.
+
+- [ ] **T29 · Complete dashboard, guided flows, completion scripts and machine output.** R12 · Requires T15, T17, T28.
+  - Compare all interfaces for the same intent. Test narrow terminal, redirected I/O, cancellation and SARIF.
+- [ ] **T30 · Execute full regression, compatibility and performance matrix.** R01 R17 R18 R19 R20 · Requires T13, T29, T37, T41.
+  - Attach test results for each requirement and legacy case. Investigate regressions against recorded baselines.
+- [ ] **T31 · Build signed release candidates and channel metadata.** R06 · Requires T04, T29, T37, T41.
+  - Verify actual installs on six targets and each applicable channel, upgrade, checksum failure and removal.
+- [ ] **T32 · Prepare public repository and release review.** R06 R17 · Requires T30, T31.
+  - Verify the full product runs without an Arlott subscription or license server. Distinguish third-party fees from free product features in onboarding and release notes.
+  - Verify `MIT OR Apache-2.0` across first-party manifests, README and contribution terms. Inspect both license texts and dependency notices in release artifacts.
+  - Review source provenance, original branding, secrets scan, contributor guide, security policy, release notes, SDK docs and rollback procedure. Publish only after explicit authorization.
+
+## Desktop track · run alongside M2–M7
+
+Task IDs preserve the original milestones. Complete T37 before qualifying release candidates.
+
+- [ ] **T33 · Establish the Tauri shell and typed React bridge.** R18 · Requires T02, T03.
+  - Prove repository isolation across two windows. Reject a stale window handle. Keep CLI independent of WebView libraries.
+- [ ] **T34 · Implement Rust history indexing and layout.** R13 R19 · Requires T02.
+  - Pass all topology and page boundary fixtures in GIT-GRAPH. Measure memory and first-page cost.
+- [ ] **T35 · Implement Canvas and WebGL views.** R19 · Requires T33, T34.
+  - Test scrolling, filtering, comparison, accessibility and simulated context loss without losing the selected revision.
+- [ ] **T36 · Build the full Git client workflows.** R18 · Requires T15, T35.
+  - Complete desktop history, editing, worktree, conflict, LFS, submodule and signing journeys in DESKTOP.
+- [ ] **T37 · Integrate workflow tools and administration.** R05 R18 R19 · Requires T17, T28, T36.
+  - Verify visual policy edits, simulation, Marketplace, PR checks, release and recovery with CLI parity. Record graph performance across all target OS families.
+
+## Optional AI track · local and cloud
+
+- [ ] **T38 · Define provider ports, content selection and consent controls.** R11 R20 · Requires T09, T11.
+  - Capture synthetic requests and prove rejected or changed content never leaves the machine.
+- [ ] **T39 · Deliver OpenAI-compatible and Anthropic-compatible connection profiles with credential isolation.** R20 · Requires T38.
+  - Test custom host, port, base path, API key, model entry and synthetic connection probes. Exercise Chat Completions, Responses and Messages, user-hosted offline service, cloud consent and cancellation. No bundled model runtime.
+  - Resolve one connection and model per repository and operation. Explain inheritance offline. Block deleted profiles and denied destinations without fallback.
+- [ ] **T40 · Integrate all ten AI journeys across terminal and desktop.** R20 · Requires T39, T29, T37.
+  - Exercise [AI scenarios](AI.md) using deterministic fixtures. Reject stale, invented or unauthorized effects.
+- [ ] **T41 · Qualify providers and disabled mode.** R11 R20 · Requires T40.
+  - Run the AI acceptance gates, verify no sensitive logs and repeat core workflows with inference disabled.
+
+## Definition of done
+
+Each task includes a runnable positive and negative test, a documented failure path and updated user-facing examples. For mutations add dry-run, interruption, replay and permission tests. Attach evidence to the task, run dependency checks and verify output contains no credentials. Keep tasks open when required environments are unavailable. A release candidate requires the entire [test matrix](TESTING.md).

@@ -1,0 +1,30 @@
+# Arlott
+
+**A cross-platform Git client and workflow manager in the planning stage.**
+
+Arlott aims to make the same Git workflow available from a desktop app, a terminal and CI. The first release is being designed around Rust, Tauri, React and TypeScript. This repository contains the design and implementation plan. There is no installable release yet.
+
+[Product overview](Docs/PRODUCT.md) · [Roadmap](Docs/ROADMAP.md) · [Implementation checklist](Docs/IMPLEMENTATION-PLAN.md) · [Acceptance criteria](Docs/REQUIREMENTS.md)
+
+## A workflow to design for
+
+A developer needs to fix production while a feature is half finished. Arlott should open an isolated worktree, check the proposed fix against the team's rules and start a pull request. After review, a teammate should be able to resume the release from a second machine and verify that the fix reached the active development line.
+
+## Explore the plan
+
+| Area | Design documents |
+|---|---|
+| Interfaces | [Desktop](Docs/DESKTOP.md) · [Git graph](Docs/GIT-GRAPH.md) · [CLI and TUI](Docs/CLI-REFERENCE.md) |
+| Team workflows | [Branching models](Docs/WORKFLOWS.md) · [Configuration](Docs/CONFIGURATION.md) · [Hooks](Docs/HOOKS.md) |
+| Collaboration | [Hosting providers](Docs/PROVIDERS.md) · [Recovery](Docs/STATE-MANAGEMENT.md) · [Releases and monorepos](Docs/RELEASE.md) |
+| Engineering | [Architecture](Docs/ARCHITECTURE.md) · [Rust workspace](Docs/SOLUTION-STRUCTURE.md) · [Distribution](Docs/DISTRIBUTION.md) |
+| Extensions | [Plugin SDK](Docs/PLUGIN-SDK.md) · [Optional AI connections](Docs/AI.md) · [Trust and security](Docs/SECURITY.md) |
+| Quality | [Regression cases](Docs/LEGACY-ANALYSIS.md) · [Test strategy](Docs/TESTING.md) |
+
+## Contributing
+
+Open an issue with the workflow you want to improve, the relevant requirement or task ID and an example of the expected result. Use synthetic data and remove credentials and private repository details. Commands throughout the documentation illustrate planned behavior.
+
+## License
+
+Available under the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option.
