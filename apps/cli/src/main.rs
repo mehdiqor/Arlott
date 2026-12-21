@@ -2,6 +2,7 @@ mod commit;
 mod config;
 mod history;
 mod output;
+mod release;
 mod trust;
 mod workflow;
 
@@ -45,6 +46,10 @@ enum Command {
     Workflow(workflow::Options),
     /// Inspect and manage content-bound trust grants.
     Trust(trust::Options),
+    /// Preview a versioned release.
+    Release(release::Release),
+    /// Generate a release changelog preview.
+    Changelog(release::Changelog),
     /// Run offline checks.
     Validate {
         #[command(subcommand)]
@@ -72,6 +77,8 @@ impl Command {
             Self::Commit(_) => "commit",
             Self::Config(options) => options.name(),
             Self::Trust(options) => options.name(),
+            Self::Release(_) => "release preview",
+            Self::Changelog(_) => "changelog generate",
             Self::Workflow(options) => options.name(),
             Self::Validate {
                 check: Check::Branch { .. },
@@ -181,6 +188,12 @@ async fn execute(
             return workflow::run(options, &directory, &git, cancel).await;
         }
         Command::Trust(options) => return trust::run(options, &directory, &git, cancel).await,
+        Command::Release(options) => {
+            return release::preview(options, &directory, &git, cancel).await;
+        }
+        Command::Changelog(options) => {
+            return release::changelog(options, &directory, &git, cancel).await;
+        }
         Command::Status => inspection::status(&reader, &directory)
             .await
             .map(Report::Status),

@@ -7,3 +7,5 @@ license.workspace = true
 
 [dependencies]
 regex.workspace = true
+jiff.workspace = true
+semver.workspace = true

@@ -1268,3 +1268,288 @@ fn trust_inspection_binds_files_without_storing_or_printing_environment_credenti
     let after = json(&execute(&[]), 0);
     assert_ne!(after["data"]["manifest"]["digest"], observed);
 }
+
+#[test]
+fn release_preview_picks_reachable_annotated_baselines_and_keeps_tag_namespace() {
+    let (checkout, base) = detached();
+    let root = checkout.path();
+    git(
+        root,
+        &["tag", "-a", "product/v1.2.0", "-m", "fixture release"],
+    );
+    let annotation = git(root, &["rev-parse", "refs/tags/product/v1.2.0"]);
+    git(root, &["tag", "product/v2.0.0"]);
+    git(root, &["tag", "other/v9.0.0"]);
+    git(root, &["checkout", "-b", "unrelated"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "feat: unrelated release"],
+    );
+    git(root, &["tag", "product/v1.99.0"]);
+    git(root, &["checkout", "--detach", &base]);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat(release): calculate the next version",
+        ],
+    );
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "fix: keep <tags> visible"],
+    );
+    let head = git(root, &["rev-parse", "HEAD"]);
+    fs::write(
+        root.join("policy.yaml"),
+        "version: 1\nworkflow: {profile: gitflow}\nrelease: {tagPrefix: product/v}\n",
+    )
+    .expect("release policy");
+    let before = git(root, &["show-ref"]);
+    let args = [
+        "release",
+        "preview",
+        "--line",
+        "1",
+        "--config",
+        "policy.yaml",
+        "--json",
+    ];
+    let data = json(&arlott(root, &args, false), 0);
+    assert_eq!(data["data"]["head"], head);
+    assert_eq!(data["data"]["baseline"]["commit"], base);
+    assert_eq!(data["data"]["baseline"]["annotation"], annotation);
+    assert_eq!(data["data"]["version"], "1.3.0");
+    assert_eq!(data["data"]["tag"], "product/v1.3.0");
+    assert_eq!(data["data"]["bump"], "minor");
+    let markdown = data["data"]["changelog"].as_str().expect("changelog");
+    assert!(markdown.contains("### Features"));
+    assert!(markdown.contains("### Fixes"));
+    assert!(markdown.contains("&lt;tags&gt;"));
+    let output = arlott(
+        root,
+        &[
+            "changelog",
+            "generate",
+            "--line",
+            "1",
+            "--config",
+            "policy.yaml",
+        ],
+        false,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(contents(&output.stdout).trim_end(), markdown);
+    assert_eq!(git(root, &["show-ref"]), before);
+}
+
+#[test]
+fn release_prereleases_use_numeric_order_and_stable_previews_skip_channels() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    git(root, &["tag", "v1.2.0"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "feat: add release notes"],
+    );
+    git(root, &["tag", "v1.3.0-rc.9"]);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fix: maintain the first candidate",
+        ],
+    );
+    git(root, &["tag", "v1.3.0-rc.10"]);
+    git(root, &["tag", "v2.0.0-beta.1"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "fix: finish the candidate"],
+    );
+
+    let stable = json(&arlott(root, &["release", "preview", "--json"], false), 0);
+    assert_eq!(stable["data"]["baseline"]["version"], "1.2.0");
+    assert_eq!(stable["data"]["version"], "1.3.0");
+    let candidate = json(
+        &arlott(
+            root,
+            &["release", "preview", "--channel", "rc", "--json"],
+            false,
+        ),
+        0,
+    );
+    assert_eq!(candidate["data"]["baseline"]["version"], "1.3.0-rc.10");
+    assert_eq!(candidate["data"]["version"], "1.3.0-rc.11");
+    assert_eq!(candidate["data"]["stableBaseline"]["version"], "1.2.0");
+
+    let repeat = json(
+        &arlott(
+            root,
+            &[
+                "release",
+                "preview",
+                "--channel",
+                "rc",
+                "--head",
+                "refs/tags/v1.3.0-rc.10",
+                "--json",
+            ],
+            false,
+        ),
+        0,
+    );
+    assert_eq!(repeat["data"]["releaseRequired"], false);
+}
+
+#[test]
+fn release_checks_first_version_manual_versions_calendar_counters_and_tag_collisions() {
+    let (checkout, base) = detached();
+    let root = checkout.path();
+    let first = arlott(root, &["release", "preview", "--json"], false);
+    assert_eq!(
+        json(&first, 4)["diagnostics"][0]["key"],
+        "release.initial_version"
+    );
+    let seeded = json(
+        &arlott(
+            root,
+            &["release", "preview", "--initial-version", "0.1.0", "--json"],
+            false,
+        ),
+        0,
+    );
+    assert_eq!(seeded["data"]["version"], "0.1.0");
+    assert!(seeded["data"]["baseline"].is_null());
+
+    git(root, &["tag", "v1.5.0"]);
+    git(root, &["tag", "calendar/2026.12.22.4"]);
+    git(root, &["checkout", "-b", "other-line"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "-m", "feat: independent release"],
+    );
+    git(root, &["tag", "v1.6.0"]);
+    git(root, &["checkout", "--detach", &base]);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat: first project change",
+        ],
+    );
+    fs::write(
+        root.join("policy.yaml"),
+        "version: 1\nworkflow: {profile: gitflow}\nrelease: {versioning: manual}\n",
+    )
+    .expect("manual policy");
+    let collide = arlott(
+        root,
+        &[
+            "release",
+            "preview",
+            "--config",
+            "policy.yaml",
+            "--version",
+            "1.6.0",
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(
+        json(&collide, 4)["diagnostics"][0]["key"],
+        "release.tag_exists"
+    );
+    let backwards = arlott(
+        root,
+        &[
+            "release",
+            "preview",
+            "--config",
+            "policy.yaml",
+            "--version",
+            "1.4.9",
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(
+        json(&backwards, 4)["diagnostics"][0]["key"],
+        "release.lower_version"
+    );
+    let manual = json(
+        &arlott(
+            root,
+            &[
+                "release",
+                "preview",
+                "--config",
+                "policy.yaml",
+                "--version",
+                "1.7.0",
+                "--json",
+            ],
+            false,
+        ),
+        0,
+    );
+    assert_eq!(manual["data"]["version"], "1.7.0");
+
+    fs::write(root.join("policy.yaml"), "version: 1\nworkflow: {profile: gitflow}\nrelease: {versioning: calendar, tagPrefix: calendar/, calendarZone: Asia/Tehran}\n").expect("calendar policy");
+    for (date, version) in [
+        ("2026-12-22", "2026.12.22.5"),
+        ("2026-12-23", "2026.12.23.1"),
+    ] {
+        let calendar = json(
+            &arlott(
+                root,
+                &[
+                    "release",
+                    "preview",
+                    "--config",
+                    "policy.yaml",
+                    "--date",
+                    date,
+                    "--json",
+                ],
+                false,
+            ),
+            0,
+        );
+        assert_eq!(calendar["data"]["version"], version);
+    }
+    let backwards = arlott(
+        root,
+        &[
+            "release",
+            "preview",
+            "--config",
+            "policy.yaml",
+            "--date",
+            "2026-12-21",
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(
+        json(&backwards, 4)["diagnostics"][0]["key"],
+        "release.lower_version"
+    );
+}
+
+#[test]
+fn release_refuses_equal_precedence_tags_in_the_selected_line() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    git(root, &["tag", "v1.0.0+linux"]);
+    git(root, &["tag", "v1.0.0+mac"]);
+    let blocked = arlott(root, &["release", "preview", "--json"], false);
+    assert_eq!(
+        json(&blocked, 4)["diagnostics"][0]["key"],
+        "release.ambiguous_tag"
+    );
+}

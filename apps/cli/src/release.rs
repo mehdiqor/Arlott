@@ -1,0 +1,254 @@
+use crate::{
+    commit::{self, Settings},
+    output::{Diagnostic, Report},
+};
+use arlott_application::release::{self, Baseline, Issue, Plan};
+use arlott_domain::release::{Channel, Date, Error, Line, Scheme, Section};
+use arlott_git::{CancellationToken, Git};
+use arlott_security::Redactor;
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+use std::{fmt::Write, path::Path};
+
+#[derive(Args)]
+pub(super) struct Release {
+    #[command(subcommand)]
+    action: ReleaseAction,
+}
+
+#[derive(Subcommand)]
+enum ReleaseAction {
+    /// Compute the next version, tag and changelog without publishing.
+    Preview(Options),
+}
+
+#[derive(Args)]
+pub(super) struct Changelog {
+    #[command(subcommand)]
+    action: ChangelogAction,
+}
+
+#[derive(Subcommand)]
+enum ChangelogAction {
+    /// Render the changelog for a pinned release preview.
+    Generate(Options),
+}
+
+#[derive(Args)]
+struct Options {
+    /// Revision to inspect.
+    #[arg(long, default_value = "HEAD")]
+    head: String,
+    /// Restrict version selection to a semantic major or major.minor line.
+    #[arg(long)]
+    line: Option<String>,
+    /// Select a prerelease channel, such as alpha, beta or rc.
+    #[arg(long)]
+    channel: Option<String>,
+    /// Specify the first version when there is no eligible baseline tag.
+    #[arg(long)]
+    initial_version: Option<String>,
+    /// Specify a proposed version explicitly.
+    #[arg(long)]
+    version: Option<String>,
+    /// Override the date used by a calendar policy.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    date: Option<String>,
+    #[command(flatten)]
+    settings: Settings,
+}
+
+pub(super) async fn preview(
+    options: Release,
+    cwd: &Path,
+    git: &Git,
+    cancel: &CancellationToken,
+) -> Report {
+    let ReleaseAction::Preview(options) = options.action;
+    run("release preview", options, cwd, git, cancel).await
+}
+
+pub(super) async fn changelog(
+    options: Changelog,
+    cwd: &Path,
+    git: &Git,
+    cancel: &CancellationToken,
+) -> Report {
+    let ChangelogAction::Generate(options) = options.action;
+    run("changelog generate", options, cwd, git, cancel).await
+}
+
+async fn run(
+    command: &'static str,
+    raw: Options,
+    cwd: &Path,
+    git: &Git,
+    cancel: &CancellationToken,
+) -> Report {
+    let result = async {
+        let resolved = commit::policy(&raw.settings, cwd, git, cancel).await?;
+        let policy = resolved
+            .config
+            .as_ref()
+            .map(|config| config.release_policy())
+            .transpose()
+            .map_err(|error| Diagnostic::config(&error))?
+            .unwrap_or_default();
+        let channel = raw
+            .channel
+            .as_deref()
+            .map(Channel::create)
+            .transpose()
+            .map_err(Diagnostic::release)?;
+        let line = raw
+            .line
+            .as_deref()
+            .map(Line::create)
+            .transpose()
+            .map_err(Diagnostic::release)?;
+        let date = match (policy.scheme, raw.date.as_deref()) {
+            (Scheme::Calendar, Some(date)) => Some(
+                date.parse::<Date>()
+                    .map_err(|_| Diagnostic::release(Error::MissingCalendarDate))?,
+            ),
+            (Scheme::Calendar, None) => arlott_config::calendar_today(&policy.calendar_zone),
+            (_, Some(_)) => {
+                return Err(Diagnostic::invocation(
+                    "Use --date with a calendar version policy.".into(),
+                ));
+            }
+            (_, None) => None,
+        };
+        let options = release::Options {
+            channel: channel.as_ref(),
+            line,
+            initial: raw.initial_version.as_deref(),
+            explicit: raw.version.as_deref(),
+            date,
+        };
+        let location = git
+            .discover(cwd, cancel)
+            .await
+            .map_err(commit::git_diagnostic)?;
+        let tags = git
+            .release_tags(&location, &raw.head, cancel)
+            .await
+            .map_err(commit::git_diagnostic)?;
+        let baselines =
+            release::baselines(&tags.reachable, &policy, &options).map_err(Diagnostic::release)?;
+        let commits = git
+            .release_commits(&location, baselines.change_base(), &tags.head, cancel)
+            .await
+            .map_err(commit::git_diagnostic)?;
+        let plan = release::plan(
+            tags.head.clone(),
+            baselines,
+            &commits,
+            &policy,
+            &resolved.policy,
+            &options,
+        )
+        .map_err(|issue| match issue {
+            Issue::Rule(error) => Diagnostic::release(error),
+            Issue::Message { commit } => Diagnostic::release_message(&commit),
+        })?;
+        if let Some(tag) = &plan.tag
+            && git
+                .tag_exists(&location, tag, cancel)
+                .await
+                .map_err(commit::git_diagnostic)?
+        {
+            return Err(Diagnostic::release(Error::ExistingTag));
+        }
+        let current_tags = git
+            .release_tags(&location, plan.head.as_str(), cancel)
+            .await
+            .map_err(commit::git_diagnostic)?;
+        if current_tags != tags {
+            return Err(commit::git_diagnostic(arlott_git::GitError::Changed));
+        }
+        let digest = resolved
+            .config
+            .as_ref()
+            .map(|config| config.digest.as_str());
+        Ok::<_, Diagnostic>(plan_data(&plan, digest, &options))
+    }
+    .await;
+    match result {
+        Ok(data) => Report::Release { command, data },
+        Err(error) => Report::error(Some(command), error),
+    }
+}
+
+fn baseline_data(baseline: &Baseline<'_>) -> Value {
+    json!({
+        "tag": baseline.tag.name,
+        "version": baseline.version.to_string(),
+        "commit": baseline.tag.commit.as_str(),
+        "annotation": baseline.tag.annotation.as_ref().map(|id| id.as_str()),
+    })
+}
+
+fn plan_data(
+    plan: &Plan<'_>,
+    policy_digest: Option<&str>,
+    options: &release::Options<'_>,
+) -> Value {
+    json!({
+        "head": plan.head.as_str(),
+        "baseline": plan.baselines.current.as_ref().map(baseline_data),
+        "stableBaseline": plan.baselines.stable.as_ref().map(baseline_data),
+        "policyDigest": policy_digest,
+        "channel": options.channel.map(Channel::name),
+        "date": options.date.map(|date| date.to_string()),
+        "bump": plan.bump.name(),
+        "version": plan.version.as_ref().map(ToString::to_string),
+        "tag": plan.tag,
+        "releaseRequired": plan.version.is_some(),
+        "changes": plan.changes.iter().map(|change| json!({
+            "commit": change.commit.as_str(),
+            "section": change.section.name(),
+            "bump": change.bump.name(),
+            "subject": Redactor::default().text(&change.subject),
+        })).collect::<Vec<_>>(),
+        "changelog": markdown(plan),
+        "preview": true,
+    })
+}
+
+fn markdown(plan: &Plan<'_>) -> String {
+    let Some(version) = &plan.version else {
+        return String::new();
+    };
+    let mut body = format!("## {version}");
+    let redactor = Redactor::default();
+    for section in [
+        Section::Breaking,
+        Section::Features,
+        Section::Fixes,
+        Section::Other,
+    ] {
+        let mut changes = plan
+            .changes
+            .iter()
+            .filter(|change| change.section == section)
+            .peekable();
+        if changes.peek().is_none() {
+            continue;
+        }
+        let _ = write!(body, "\n\n### {}\n", section.name());
+        for change in changes {
+            let title = redactor
+                .text(&change.subject)
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('\\', "\\\\")
+                .replace('[', "\\[")
+                .replace(']', "\\]")
+                .replace('`', "\\`");
+            let _ = write!(body, "\n- {} (`{}`)", title, change.commit.as_str());
+        }
+    }
+    body
+}

@@ -2,4 +2,5 @@
 
 pub mod branch;
 pub mod commit;
+pub mod release;
 pub mod workflow;

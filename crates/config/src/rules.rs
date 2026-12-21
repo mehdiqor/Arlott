@@ -286,6 +286,7 @@ pub(crate) fn protect(
         "/plugins",
         "/execution/mode",
         "/exceptions",
+        "/release",
     ] {
         if value.pointer(path) != trusted.pointer(path) {
             return Err(reject(path));

@@ -3,10 +3,12 @@
 mod commit;
 mod exceptions;
 mod parse;
+mod release;
 mod rules;
 mod workflow;
 
 pub use exceptions::time_now;
+pub use release::calendar_today;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -253,6 +255,7 @@ pub fn resolve(
         digest,
     };
     config.workflow()?;
+    config.release_policy()?;
     Ok(config)
 }
 

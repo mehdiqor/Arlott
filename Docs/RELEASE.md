@@ -22,6 +22,17 @@ monorepo:
       tagPattern: "web/v{version}"
 ```
 
+## Read-only release previews
+
+Run `arlott release preview --head HEAD --json` to see the pinned revision, eligible baseline tag, proposed version and changelog. Run `arlott changelog generate` with the same options to render the Markdown. The command checks complete local history and keeps the current refs and tags intact.
+
+- `--line 1` or `--line 1.4` restricts a semantic maintenance line. The tag namespace comes from `release.tagPrefix`. Git must find the commit behind an eligible tag in the pinned head history. Annotated baselines include both the tag object ID and peeled commit ID.
+- `--channel rc` selects prereleases with an `rc.N` suffix and orders the numeric sequence by SemVer. Stable previews exclude prerelease baselines. Use `--initial-version` when there is no baseline tag.
+- Manual policy uses an explicit `--version` in SemVer form. Calendar policy uses `YYYY.MM.DD.N` with the date in `release.calendarZone` and increments the same-day counter. Pass `--date YYYY-MM-DD` for a reproducible calendar preview.
+- The built-in SemVer policy treats breaking changes as a major bump after 1.0 and a minor bump before 1.0. Set `release.preOneBreaking: major` to override the latter. Set `release.minorTypes` and `release.patchTypes` to define other version-driving commit types. Changes outside those categories can appear in the changelog when another commit drives the version.
+
+A version must increase within the selected line and its proposed tag must be absent, including on other lines. The planner rechecks the reachable tag evidence before returning.
+
 ## Golden example
 
 A breaking change moves shared from 1.2.0 to 2.0.0. Web 2.4.1 requires ^1.2.0. With a configured patch-on-range-change policy, preview ^2.0.0 and web 2.4.2. A worker already allowing both majors stays unchanged. Require compatibility tests before applying a major dependency update. If the range cannot be interpreted, report its file and stop.

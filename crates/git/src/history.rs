@@ -22,24 +22,7 @@ impl Git {
         if self.discover(cwd, cancel).await? != *location {
             return Err(GitError::Changed);
         }
-        match std::fs::symlink_metadata(location.common_dir.join("info/grafts")) {
-            Ok(_) => {
-                return Err(GitError::IncompleteHistory(
-                    "legacy grafts can change the commit graph",
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ProcessError::Io(error).into()),
-        }
-        let shallow = self
-            .checked(cwd, &["rev-parse", "--is-shallow-repository"], cancel)
-            .await?;
-        if shallow == b"true\n" {
-            return Err(GitError::IncompleteHistory("the checkout is shallow"));
-        }
-        if shallow != b"false\n" {
-            return Err(GitError::InvalidOutput("shallow repository indicator"));
-        }
+        self.complete_history(location, cancel).await?;
 
         let (base, head) = tokio::try_join!(
             self.resolve(cwd, base, cancel),
@@ -70,12 +53,12 @@ impl Git {
                 _ => return Err(result.into_failure().into()),
             }
         }
-        let ids = self.range_ids(cwd, &base, &head, cancel).await?;
+        let ids = self.range_ids(cwd, Some(&base), &head, cancel).await?;
         let selected: BTreeSet<&str> = ids.iter().map(ObjectId::as_str).collect();
         let mut forbidden = BTreeSet::new();
         for reference in forbid_from {
             let tip = self.resolve(cwd, reference, cancel).await?;
-            for id in self.range_ids(cwd, &base, &tip, cancel).await? {
+            for id in self.range_ids(cwd, Some(&base), &tip, cancel).await? {
                 if selected.contains(id.as_str()) {
                     forbidden.insert(id.as_str().to_owned());
                 }
@@ -107,7 +90,35 @@ impl Git {
         })
     }
 
-    async fn resolve(
+    pub(super) async fn complete_history(
+        &self,
+        location: &RepositoryLocation,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let cwd = location.command_directory();
+        match std::fs::symlink_metadata(location.common_dir.join("info/grafts")) {
+            Ok(_) => {
+                return Err(GitError::IncompleteHistory(
+                    "legacy grafts can change the commit graph",
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ProcessError::Io(error).into()),
+        }
+        let shallow = self
+            .checked(cwd, &["rev-parse", "--is-shallow-repository"], cancel)
+            .await?;
+        if shallow == b"true\n" {
+            return Err(GitError::IncompleteHistory("the checkout is shallow"));
+        }
+        if shallow != b"false\n" {
+            return Err(GitError::InvalidOutput("shallow repository indicator"));
+        }
+
+        Ok(())
+    }
+
+    pub(super) async fn resolve(
         &self,
         cwd: &Path,
         name: &str,
@@ -135,32 +146,27 @@ impl Git {
         ObjectId::from_hex(&text).ok_or(GitError::InvalidOutput("resolved revision"))
     }
 
-    async fn range_ids(
+    pub(super) async fn range_ids(
         &self,
         cwd: &Path,
-        base: &ObjectId,
+        base: Option<&ObjectId>,
         head: &ObjectId,
         cancel: &CancellationToken,
     ) -> Result<Vec<ObjectId>, GitError> {
-        let exclude = format!("^{}", base.as_str());
+        let exclude = base.map(|base| format!("^{}", base.as_str()));
         let max_count = format!("--max-count={}", MAX_COMMITS + 1);
-        let output = self
-            .checked(
-                cwd,
-                &[
-                    "-c",
-                    "core.commitGraph=false",
-                    "rev-list",
-                    "--reverse",
-                    "--topo-order",
-                    &max_count,
-                    head.as_str(),
-                    &exclude,
-                    "--",
-                ],
-                cancel,
-            )
-            .await?;
+        let mut args = vec![
+            "-c",
+            "core.commitGraph=false",
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            &max_count,
+            head.as_str(),
+        ];
+        args.extend(exclude.as_deref());
+        args.push("--");
+        let output = self.checked(cwd, &args, cancel).await?;
         let text = std::str::from_utf8(&output)
             .map_err(|_| GitError::InvalidOutput("history object IDs"))?;
         let ids: Vec<_> = text
@@ -177,7 +183,7 @@ impl Git {
         Ok(ids)
     }
 
-    async fn messages(
+    pub(super) async fn messages(
         &self,
         location: &RepositoryLocation,
         ids: Vec<ObjectId>,

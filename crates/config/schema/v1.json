@@ -207,6 +207,21 @@
             "manual"
           ]
         },
+        "preOneBreaking": {
+          "enum": ["minor", "major"]
+        },
+        "minorTypes": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "patchTypes": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "calendarZone": {
+          "type": "string",
+          "minLength": 1
+        },
         "tagPrefix": {
           "type": "string"
         }

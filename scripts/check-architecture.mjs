@@ -11,7 +11,7 @@ const allowedDependencies = new Map([
 ]);
 
 const allowedRegistryDependencies = new Map([
-  ['arlott-domain', new Set(['regex'])],
+  ['arlott-domain', new Set(['jiff', 'regex', 'semver'])],
   ['arlott-application', new Set(['secrecy'])],
   ['arlott-security', new Set(['keyring', 'regex', 'rustix', 'secrecy', 'serde', 'serde_json', 'sha2', 'tempfile', 'thiserror', 'url'])],
   ['arlott', new Set(['clap', 'serde_json', 'tempfile', 'tokio'])],

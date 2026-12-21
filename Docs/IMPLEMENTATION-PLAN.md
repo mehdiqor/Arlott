@@ -88,8 +88,9 @@ Run protected review workflows across all four providers and two machines.
 
 Publish a multi-project release and recover safely from partial completion.
 
-- [ ] **T25 · Resolve version baselines, channels, conventional bumps and changelogs.** R07 · Requires T07, T08.
+- [x] **T25 · Resolve version baselines, channels, conventional bumps and changelogs.** R07 · Requires T07, T08.
   - Verify prerelease ordering, manual and calendar versions, separate maintenance lines and annotated tags.
+  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Executable fixtures exercise reachable annotated baselines, independent tag namespaces, numeric prerelease ordering, calendar counters, monotonic manual versions, existing tag conflicts and identical read-only changelog output. [Release baseline evidence](knowledge/reachable-release-baselines.md).
 - [ ] **T26 · Build project discovery and dependency propagation.** R08 · Requires T25.
   - Pass fixed, grouped and independent examples. Explain every change and identify cycles.
 - [ ] **T27 · Implement manifest adapters and transactional edit plan.** R08 · Requires T11, T26.

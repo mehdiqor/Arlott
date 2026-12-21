@@ -2,6 +2,7 @@
 
 mod history;
 mod process;
+mod release;
 mod snapshot;
 
 use arlott_application::git::{

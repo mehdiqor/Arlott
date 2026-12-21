@@ -71,6 +71,69 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn release(error: arlott_domain::release::Error) -> Self {
+        use arlott_domain::release::Error;
+        let (key, message) = match error {
+            Error::InvalidVersion => (
+                "release.version",
+                "Use a valid version in the selected versioning scheme.",
+            ),
+            Error::InvalidLine => (
+                "release.line",
+                "Select a semantic major or major.minor line that contains the proposed version.",
+            ),
+            Error::InvalidChannel => (
+                "release.channel",
+                "Choose a supported channel and a version belonging to it.",
+            ),
+            Error::MissingInitialVersion => (
+                "release.initial_version",
+                "Supply --initial-version when there is no eligible reachable tag.",
+            ),
+            Error::MissingManualVersion => (
+                "release.manual_version",
+                "Supply --version for a manual version policy.",
+            ),
+            Error::NonIncreasingVersion => (
+                "release.lower_version",
+                "Propose a version with higher precedence than the selected baseline.",
+            ),
+            Error::AmbiguousTag => (
+                "release.ambiguous_tag",
+                "Resolve eligible tags with equal version precedence.",
+            ),
+            Error::VersionOverflow => (
+                "release.version_overflow",
+                "Select a version or line with room for the requested increment.",
+            ),
+            Error::MissingCalendarDate => (
+                "release.date",
+                "Provide a valid calendar date with --date YYYY-MM-DD.",
+            ),
+            Error::ExistingTag => (
+                "release.tag_exists",
+                "Choose a release version whose tag is absent.",
+            ),
+            Error::InvalidMessage => (
+                "release.commit_message",
+                "Validate the release commits against the current message policy.",
+            ),
+        };
+        Self {
+            exit: 4,
+            key,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    pub fn release_message(commit: &arlott_application::git::ObjectId) -> Self {
+        let mut diagnostic = Self::release(arlott_domain::release::Error::InvalidMessage);
+        diagnostic.exit = 1;
+        diagnostic.details = Some(json!({ "commit": commit.as_str() }));
+        diagnostic.message = format!("{} Commit {}.", diagnostic.message, commit.as_str());
+        diagnostic
+    }
     pub fn security(error: arlott_security::SecurityError) -> Self {
         use arlott_security::SecurityError;
         let (exit, key, message) = match error {
@@ -228,6 +291,10 @@ pub(super) enum Report {
     Doctor(String),
     Status(RepositorySnapshot),
     Branch(BranchReport),
+    Release {
+        command: &'static str,
+        data: Value,
+    },
     Structured {
         command: &'static str,
         data: Value,
@@ -355,7 +422,9 @@ impl Report {
                     .collect();
                 (Some(*command), data.clone(), json!(findings), json!([]))
             }
-            Self::Config { command, data } | Self::Structured { command, data } => {
+            Self::Config { command, data }
+            | Self::Structured { command, data }
+            | Self::Release { command, data } => {
                 (Some(*command), data.clone(), json!([]), json!([]))
             }
             Self::Error {
@@ -465,6 +534,13 @@ impl Report {
                 }
                 Ok(())
             }
+            Self::Release {
+                command: "changelog generate",
+                data,
+            } => {
+                writeln!(writer, "{}", data["changelog"].as_str().unwrap_or_default())
+            }
+            Self::Release { data, .. } => writeln!(writer, "{data:#}"),
             Self::Config { data, .. } | Self::Structured { data, .. } => {
                 writeln!(writer, "{data:#}")
             }

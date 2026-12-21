@@ -53,6 +53,10 @@ Pass `--trusted POLICY.yaml` from a protected source to enforce its mandatory se
 
 Use `arlott trust inspect` to preview a content manifest and `trust grant` to save the reviewed digest in the operating system credential store. `trust status` checks the current manifest and `trust revoke` removes its grant. See [trust commands](SECURITY.md#installed-trust-commands) for required manifest inputs.
 
+## Release previews
+
+Use `arlott release preview` to calculate a version and tag from a pinned local revision. `arlott changelog generate` renders the changelog for the same inputs. See [release previews](RELEASE.md#read-only-release-previews) for maintenance lines, channels and version schemes.
+
 ## Stable output v1
 
 ```json
