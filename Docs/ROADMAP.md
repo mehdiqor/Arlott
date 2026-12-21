@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M1 foundation implementation started. |
-| Implementation | **2 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T02 · R13 is verified locally. |
-| Next ready | T03 · Internal read-only CLI. T04 · Packaging and provider probes is also ready. |
-| Blockers | No blocker recorded for T03. Provider and signing access remain unverified for T04. |
-| Latest update | T02 passed the Git adapter fixtures on macOS ARM64. [The snapshot note](knowledge/git-snapshot-observation.md) records the supported read paths and drift checks. |
+| Implementation | **3 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T03 · R01 and R12 is verified locally. |
+| Next ready | T04 · Packaging and provider probes. T05 · Configuration and T33 · Desktop shell are also ready. |
+| Blockers | Provider sandbox access and package channel prerequisites remain unverified for T04. |
+| Latest update | T03 passed L01 and L02 with text and JSON output. [The branch context note](knowledge/cli-branch-context.md) records the explicit CI input and failure modes. |
 
 ## Project preparation
 

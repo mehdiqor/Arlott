@@ -64,3 +64,21 @@ pub struct RepositorySnapshot {
     pub upstream: Option<String>,
     pub shallow: bool,
 }
+
+/// Read-only Git operations used by command handlers.
+pub trait RepositoryReader {
+    fn version(&self, directory: &Path) -> impl Future<Output = Result<String, ReadError>> + Send;
+    fn inspect(
+        &self,
+        directory: &Path,
+    ) -> impl Future<Output = Result<RepositorySnapshot, ReadError>> + Send;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadError {
+    OutsideRepository,
+    DependencyUnavailable,
+    Changed,
+    Cancelled,
+    Failed,
+}

@@ -19,10 +19,18 @@ All invocations start with `arlott`. With no arguments open the dashboard only o
 
 Slash-separated verbs denote alternatives. Use `--repo PATH`, `--remote NAME`, `--dry-run`, `--mode safe|interactive|automated`, `--non-interactive`, `--no-color`, `--json` or `--format sarif` for findings. Honor NO_COLOR. Safe mode asks once for a reviewed plan, Interactive confirms steps, Automated needs an external policy grant. Noninteractive alone never authorizes changes.
 
+## Implemented internal commands
+
+`arlott --help` and `arlott --version` work without Git. The internal slice shows help when invoked without a command. `doctor` checks Git availability. `status` reports HEAD, worktree, index and conflict entry counts, registered worktrees, configured remote names, upstream ref and shallow history. Unstaged and untracked file scans are deferred.
+
+`validate branch` checks the current branch, including an unborn branch. On a detached HEAD, pass the branch explicitly with `arlott validate branch NAME`. A CI job can supply a branch from trusted event metadata as that argument. Explicit validation works offline and outside a checkout. The current built-in check verifies ref syntax and requires lowercase ASCII letters, digits, hyphens and dots in slash-separated components. Each component begins and ends with a letter or digit.
+
+Use `--json` to emit the versioned result for doctor, status, branch validation and command errors. Help and version use their text output. The internal commands run non-interactively and read repository state without writing it.
+
 ## Stable output v1
 
 ```json
-{"schemaVersion":1,"command":"validate branch","status":"failed","exitCode":1,"operationId":null,"findings":[{"ruleId":"branch.name","severity":"error","actual":"Payment","suggestion":"feature/payment"}]}
+{"schemaVersion":1,"command":"validate branch","status":"failed","exitCode":1,"operationId":null,"findings":[{"ruleId":"branch.name","severity":"error","actual":"Payment","suggestion":"payment"}]}
 ```
 
 Write one JSON document to stdout. Send diagnostics to stderr. Keep stable IDs independent of language. Include the commit ID and project when relevant. Add fields compatibly and version breaking changes.

@@ -3,7 +3,9 @@
 mod process;
 mod snapshot;
 
-use arlott_application::git::{Head, RepositoryLocation, RepositorySnapshot};
+use arlott_application::git::{
+    Head, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
+};
 pub use process::ProcessError;
 use std::{
     ffi::{OsStr, OsString},
@@ -171,5 +173,50 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, GitError> {
         Ok(self.command(cwd, args, cancel).await?.checked()?)
+    }
+}
+
+/// Binds a command's cancellation token to the read-only application port.
+pub struct Reader<'a> {
+    git: &'a Git,
+    cancellation: &'a CancellationToken,
+}
+
+impl Git {
+    pub fn reader<'a>(&'a self, cancellation: &'a CancellationToken) -> Reader<'a> {
+        Reader {
+            git: self,
+            cancellation,
+        }
+    }
+}
+
+impl RepositoryReader for Reader<'_> {
+    async fn version(&self, directory: &Path) -> Result<String, ReadError> {
+        self.git
+            .version(directory, self.cancellation)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn inspect(&self, directory: &Path) -> Result<RepositorySnapshot, ReadError> {
+        self.git
+            .inspect(directory, self.cancellation)
+            .await
+            .map_err(Into::into)
+    }
+}
+
+impl From<GitError> for ReadError {
+    fn from(value: GitError) -> Self {
+        match value {
+            GitError::OutsideRepository => Self::OutsideRepository,
+            GitError::Changed => Self::Changed,
+            GitError::Process(ProcessError::Cancelled) => Self::Cancelled,
+            GitError::Process(ProcessError::Spawn(_) | ProcessError::TimedOut) => {
+                Self::DependencyUnavailable
+            }
+            _ => Self::Failed,
+        }
     }
 }

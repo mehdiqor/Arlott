@@ -1,0 +1,234 @@
+use arlott_application::{
+    git::{Head, ReadError, RepositorySnapshot},
+    inspection::{BranchReport, InspectionError},
+};
+use serde_json::{Value, json};
+use std::io::{self, Write};
+
+pub(super) struct Diagnostic {
+    exit: u8,
+    key: &'static str,
+    message: String,
+}
+
+impl Diagnostic {
+    pub fn invocation(message: String) -> Self {
+        Self {
+            exit: 2,
+            key: "invocation.invalid",
+            message,
+        }
+    }
+
+    pub fn inspection(error: InspectionError) -> Self {
+        let (exit, key, message) = match error {
+            InspectionError::MissingBranch => (
+                2,
+                "git.detached_head",
+                "HEAD is detached. Pass a branch name to arlott validate branch NAME.",
+            ),
+            InspectionError::Git(ReadError::OutsideRepository) => (
+                2,
+                "git.outside_repository",
+                "Run inside a Git repository or select one with --repo PATH.",
+            ),
+            InspectionError::Git(ReadError::DependencyUnavailable) => (
+                3,
+                "git.unavailable",
+                "Git is unavailable or timed out. Check that git --version runs on PATH.",
+            ),
+            InspectionError::Git(ReadError::Changed) => (
+                6,
+                "git.changed",
+                "The repository changed during inspection. Retry the command.",
+            ),
+            InspectionError::Git(ReadError::Cancelled) => {
+                (130, "operation.cancelled", "Git inspection was cancelled.")
+            }
+            InspectionError::Git(ReadError::Failed) => (
+                7,
+                "git.failed",
+                "Git could not read the repository. Run git status in the selected directory to inspect the failure.",
+            ),
+        };
+        Self {
+            exit,
+            key,
+            message: message.into(),
+        }
+    }
+}
+
+pub(super) enum Report {
+    Doctor(String),
+    Status(RepositorySnapshot),
+    Branch(BranchReport),
+    Error {
+        command: Option<&'static str>,
+        diagnostic: Diagnostic,
+    },
+}
+
+impl Report {
+    pub fn error(command: Option<&'static str>, diagnostic: Diagnostic) -> Self {
+        Self::Error {
+            command,
+            diagnostic,
+        }
+    }
+
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Error { diagnostic, .. } => diagnostic.exit,
+            Self::Branch(report) if report.finding.is_some() => 1,
+            _ => 0,
+        }
+    }
+
+    pub fn write(&self, as_json: bool) -> io::Result<()> {
+        if as_json {
+            writeln!(io::stdout().lock(), "{}", self.json())?;
+        }
+        if let Self::Error { diagnostic, .. } = self {
+            return writeln!(io::stderr().lock(), "{}", diagnostic.message.trim_end());
+        }
+        if !as_json {
+            self.write_text(&mut io::stdout().lock())?;
+        }
+        Ok(())
+    }
+
+    fn json(&self) -> Value {
+        let (command, data, findings, diagnostics) = match self {
+            Self::Doctor(version) => (
+                Some("doctor"),
+                json!({ "gitVersion": version }),
+                json!([]),
+                json!([]),
+            ),
+            Self::Status(snapshot) => (Some("status"), status_data(snapshot), json!([]), json!([])),
+            Self::Branch(report) => {
+                let findings = report.finding.as_ref().map(|finding| {
+                    json!({
+                        "ruleId": finding.violation.rule_id(),
+                        "severity": "error",
+                        "actual": report.branch,
+                        "suggestion": finding.suggestion,
+                    })
+                });
+                (
+                    Some("validate branch"),
+                    json!({ "branch": report.branch }),
+                    json!(findings.into_iter().collect::<Vec<_>>()),
+                    json!([]),
+                )
+            }
+            Self::Error {
+                command,
+                diagnostic,
+            } => (
+                *command,
+                Value::Null,
+                json!([]),
+                json!([{
+                    "key": diagnostic.key,
+                    "message": diagnostic.message.trim_end(),
+                }]),
+            ),
+        };
+        let exit = self.exit_code();
+        let status = match exit {
+            0 => "success",
+            130 => "cancelled",
+            _ => "failed",
+        };
+
+        json!({
+            "schemaVersion": 1,
+            "command": command,
+            "status": status,
+            "exitCode": exit,
+            "operationId": null,
+            "findings": findings,
+            "diagnostics": diagnostics,
+            "data": data,
+        })
+    }
+
+    fn write_text(&self, writer: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Doctor(version) => writeln!(writer, "Git available ({version})"),
+            Self::Status(snapshot) => {
+                let (kind, branch, commit) = head_fields(&snapshot.head);
+                writeln!(writer, "Repository {:?}", snapshot.location.common_dir)?;
+                if let Some(worktree) = &snapshot.location.worktree {
+                    writeln!(writer, "Worktree {worktree:?}")?;
+                }
+                write!(writer, "HEAD {kind}")?;
+                if let Some(branch) = branch {
+                    write!(writer, " {branch}")?;
+                }
+                if let Some(commit) = commit {
+                    write!(writer, " {commit}")?;
+                }
+                writeln!(writer)?;
+                writeln!(writer, "Index entries {}", snapshot.index.len())?;
+                writeln!(writer, "Unmerged entries {}", unmerged_entries(snapshot))?;
+                writeln!(writer, "Registered worktrees {}", snapshot.worktrees.len())?;
+                writeln!(writer, "Remotes {:?}", snapshot.remotes)?;
+                if let Some(upstream) = &snapshot.upstream {
+                    writeln!(writer, "Upstream {upstream:?}")?;
+                }
+                writeln!(writer, "Shallow {}", snapshot.shallow)
+            }
+            Self::Branch(report) => {
+                if let Some(finding) = &report.finding {
+                    writeln!(
+                        writer,
+                        "{} failed for {:?}",
+                        finding.violation.rule_id(),
+                        report.branch
+                    )?;
+                    if let Some(suggestion) = &finding.suggestion {
+                        writeln!(writer, "Try {suggestion:?}")?;
+                    }
+                    Ok(())
+                } else {
+                    writeln!(writer, "Branch {:?} passed", report.branch)
+                }
+            }
+            Self::Error { .. } => Ok(()),
+        }
+    }
+}
+
+fn head_fields(head: &Head) -> (&'static str, Option<&str>, Option<&str>) {
+    match head {
+        Head::Branch { name, commit } => ("branch", Some(name), Some(commit.as_str())),
+        Head::Detached { commit } => ("detached", None, Some(commit.as_str())),
+        Head::Unborn { name } => ("unborn", Some(name), None),
+    }
+}
+
+fn unmerged_entries(snapshot: &RepositorySnapshot) -> usize {
+    snapshot
+        .index
+        .iter()
+        .filter(|entry| entry.stage != 0)
+        .count()
+}
+
+fn status_data(snapshot: &RepositorySnapshot) -> Value {
+    let (kind, branch, commit) = head_fields(&snapshot.head);
+    json!({
+        "repository": snapshot.location.common_dir.to_string_lossy(),
+        "worktree": snapshot.location.worktree.as_ref().map(|path| path.to_string_lossy()),
+        "head": { "kind": kind, "branch": branch, "commit": commit },
+        "indexEntries": snapshot.index.len(),
+        "unmergedEntries": unmerged_entries(snapshot),
+        "registeredWorktrees": snapshot.worktrees.len(),
+        "remotes": snapshot.remotes,
+        "upstream": snapshot.upstream,
+        "shallow": snapshot.shallow,
+    })
+}
