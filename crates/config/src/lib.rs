@@ -3,6 +3,7 @@
 mod commit;
 mod exceptions;
 mod parse;
+mod projects;
 mod release;
 mod rules;
 mod workflow;
@@ -256,6 +257,7 @@ pub fn resolve(
     };
     config.workflow()?;
     config.release_policy()?;
+    config.monorepo()?;
     Ok(config)
 }
 

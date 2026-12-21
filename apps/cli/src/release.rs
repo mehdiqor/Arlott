@@ -51,6 +51,9 @@ struct Options {
     /// Specify a proposed version explicitly.
     #[arg(long)]
     version: Option<String>,
+    /// Seed version changes from these named monorepo projects.
+    #[arg(long)]
+    project: Vec<String>,
     /// Override the date used by a calendar policy.
     #[arg(long, value_name = "YYYY-MM-DD")]
     date: Option<String>,
@@ -106,6 +109,31 @@ async fn run(
             .map(Line::create)
             .transpose()
             .map_err(Diagnostic::release)?;
+        let specification = resolved.config.as_ref().map(|config| config.monorepo())
+            .transpose().map_err(|error| Diagnostic::config(&error))?.flatten();
+        if let Some(specification) = specification {
+            if policy.scheme != Scheme::Semver || channel.is_some() || line.is_some()
+                || raw.date.is_some() || raw.initial_version.is_some() || raw.version.is_some()
+            {
+                return Err(Diagnostic::invocation(
+                    "Use stable semantic project versions and configured tag patterns for a monorepo preview.".into(),
+                ));
+            }
+            let location = git.discover(cwd, cancel).await.map_err(commit::git_diagnostic)?;
+            let tags = git.release_tags(&location, &raw.head, cancel).await.map_err(commit::git_diagnostic)?;
+            return crate::monorepo::plan(crate::monorepo::Request {
+                specification,
+                policy: &policy,
+                messages: &resolved.policy,
+                selected: &raw.project,
+                digest: resolved.config.as_ref().map(|config| config.digest.as_str()),
+                tags: &tags,
+                location: &location,
+            }, git, cancel).await;
+        }
+        if !raw.project.is_empty() {
+            return Err(Diagnostic::invocation("Use --project with a configured monorepo.".into()));
+        }
         let date = match (policy.scheme, raw.date.as_deref()) {
             (Scheme::Calendar, Some(date)) => Some(
                 date.parse::<Date>()
@@ -221,7 +249,6 @@ fn markdown(plan: &Plan<'_>) -> String {
         return String::new();
     };
     let mut body = format!("## {version}");
-    let redactor = Redactor::default();
     for section in [
         Section::Breaking,
         Section::Features,
@@ -238,17 +265,21 @@ fn markdown(plan: &Plan<'_>) -> String {
         }
         let _ = write!(body, "\n\n### {}\n", section.name());
         for change in changes {
-            let title = redactor
-                .text(&change.subject)
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('\\', "\\\\")
-                .replace('[', "\\[")
-                .replace(']', "\\]")
-                .replace('`', "\\`");
+            let title = markdown_text(&change.subject);
             let _ = write!(body, "\n- {} (`{}`)", title, change.commit.as_str());
         }
     }
     body
+}
+
+pub(super) fn markdown_text(value: &str) -> String {
+    Redactor::default()
+        .text(value)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace('`', "\\`")
 }

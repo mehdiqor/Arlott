@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
-| Implementation | **8 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T25 · R07 is verified locally. |
-| Next ready | T26 · Monorepo discovery and dependency propagation. T33–T34 · Desktop foundations are also ready. |
+| Implementation | **10 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T26 · R08 is verified locally. |
+| Next ready | T33 · Desktop shell and typed bridge. T34 · Git graph indexing is also ready. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T25 passed version, tag and changelog preview fixtures. [Release evidence](knowledge/reachable-release-baselines.md). T09 awaits rerun of its corrected Linux fixture. [Trust evidence](knowledge/content-bound-trust.md). |
+| Latest update | T26 passed pinned monorepo discovery and dependency propagation fixtures. [Monorepo evidence](knowledge/pinned-monorepo-dependencies.md). T27 retains its T11 dependency. |
 
 ## Project preparation
 
@@ -45,7 +45,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 - [ ] R05 · Commit rules, Rust SDK, WASM and external plugins, Marketplace · T06, T07, T16, T17, T37 · [message policy](knowledge/commit-message-policy.md)
 - [ ] R06 · Native installers and package channels · T04, T31, T32
 - [ ] R07 · Version planning, changelogs, release and back-merge · T25, T28 · [reachable baselines](knowledge/reachable-release-baselines.md)
-- [ ] R08 · Monorepo dependency analysis and safe manifest edits · T26, T27
+- [ ] R08 · Monorepo dependency analysis and safe manifest edits · T26, T27 · [pinned monorepo dependencies](knowledge/pinned-monorepo-dependencies.md)
 - [ ] R09 · Safe, interactive and automated execution with conflict recovery · T11, T15
 - [ ] R10 · Independent hook manager and task runner · T12, T13 · [ownership](knowledge/hook-ownership.md)
 - [ ] R11 · Trust grants, credentials and redaction · T09, T16, T38, T41 · [content-bound trust](knowledge/content-bound-trust.md)

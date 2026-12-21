@@ -33,6 +33,16 @@ Run `arlott release preview --head HEAD --json` to see the pinned revision, elig
 
 A version must increase within the selected line and its proposed tag must be absent, including on other lines. The planner rechecks the reachable tag evidence before returning.
 
+## Monorepo planning
+
+Add named entries under `monorepo.projects` and choose the `independent`, `grouped` or `fixed` strategy. Grouped projects use an explicit `group` name. Use `arlott release preview --json` for all projects or repeat `--project NAME` to seed changes from selected projects. Dependency ranges or membership in a version group can add projects to the resulting plan.
+
+The preview reads each configured `versionFile` from the pinned head and finds reachable tags using that project's `tagPattern`. With no eligible tag it uses the literal manifest version as the initial project baseline. When both exist their versions must agree. Changed paths use the deepest configured project root. Paths outside project roots appear in `unmatchedPaths`.
+
+Literal version and dependency discovery supports package.json, Cargo.toml, pyproject.toml and .NET project files. Generic JSON or TOML version files can supply `versionKey` as a JSON pointer or dotted TOML key. Use `dependsOn` for explicit ordering edges. Unsupported internal constraints, ambiguous manifest values and dependency cycles block planning. Native install or restore commands are unnecessary for these reads.
+
+The current multi-project planner uses stable semantic versions. JSON includes publication order, reasons, old and proposed constraints where the format is supported, and the required dependency version when a replacement needs review. The preview does not edit manifests or tags. Transactional edits are tracked in T27.
+
 ## Golden example
 
 A breaking change moves shared from 1.2.0 to 2.0.0. Web 2.4.1 requires ^1.2.0. With a configured patch-on-range-change policy, preview ^2.0.0 and web 2.4.2. A worker already allowing both majors stays unchanged. Require compatibility tests before applying a major dependency update. If the range cannot be interpreted, report its file and stop.

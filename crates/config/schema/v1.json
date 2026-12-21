@@ -520,6 +520,10 @@
           "type": "string",
           "minLength": 1
         },
+        "versionKey": {
+          "type": "string",
+          "minLength": 1
+        },
         "versionFile": {
           "type": "string",
           "minLength": 1

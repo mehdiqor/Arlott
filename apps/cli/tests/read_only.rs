@@ -1553,3 +1553,180 @@ fn release_refuses_equal_precedence_tags_in_the_selected_line() {
         "release.ambiguous_tag"
     );
 }
+
+#[test]
+fn monorepo_propagates_ranges_for_independent_grouped_and_fixed_strategies() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    for (name, manifest) in [
+        ("shared", r#"{"name":"shared","version":"1.2.0"}"#),
+        (
+            "web",
+            r#"{"name":"web","version":"2.4.1","dependencies":{"shared":"^1.2.0"}}"#,
+        ),
+        (
+            "worker",
+            r#"{"name":"worker","version":"5.0.0","dependencies":{"shared":"^1.2.0"}}"#,
+        ),
+        ("unrelated", r#"{"name":"unrelated","version":"1.0.0"}"#),
+    ] {
+        fs::create_dir(root.join(name)).expect("project directory");
+        fs::write(root.join(name).join("package.json"), manifest).expect("project manifest");
+    }
+    git(root, &["add", "--", "shared", "web", "worker", "unrelated"]);
+    git(
+        root,
+        &["commit", "-m", "chore: establish project baselines"],
+    );
+    for tag in [
+        "shared/v1.2.0",
+        "web/v2.4.1",
+        "worker/v5.0.0",
+        "unrelated/v1.0.0",
+    ] {
+        git(root, &["tag", "-a", tag, "-m", "fixture baseline"]);
+    }
+    fs::write(root.join("shared/change.txt"), "breaking change").expect("first change");
+    git(root, &["add", "--", "shared/change.txt"]);
+    git(
+        root,
+        &["commit", "-m", "feat(shared)!: change the public API"],
+    );
+    // Keep proposal inputs pinned. The preview must leave this dirty edit intact.
+    let dirty = r#"{"name":"shared","version":"99.0.0"}"#;
+    fs::write(root.join("shared/package.json"), dirty).expect("uncommitted version edit");
+    let refs = git(root, &["show-ref"]);
+
+    for (strategy, worker, unrelated) in [
+        ("independent", "5.0.1", None),
+        ("grouped", "6.0.0", None),
+        ("fixed", "6.0.0", Some("2.0.0")),
+    ] {
+        let policy = format!(
+            r#"version: 1
+workflow: {{profile: gitflow}}
+monorepo:
+  strategy: {strategy}
+  projects:
+    - {{name: shared, path: shared, versionFile: package.json, tagPattern: 'shared/v{{version}}', group: core}}
+    - {{name: web, path: web, versionFile: package.json, tagPattern: 'web/v{{version}}'}}
+    - {{name: worker, path: worker, versionFile: package.json, tagPattern: 'worker/v{{version}}', group: core}}
+    - {{name: unrelated, path: unrelated, versionFile: package.json, tagPattern: 'unrelated/v{{version}}'}}
+"#
+        );
+        fs::write(root.join("policy.yaml"), policy).expect("project graph policy");
+        let data = json(
+            &arlott(
+                root,
+                &[
+                    "release",
+                    "preview",
+                    "--config",
+                    "policy.yaml",
+                    "--project",
+                    "shared",
+                    "--json",
+                ],
+                false,
+            ),
+            0,
+        );
+        let projects = data["data"]["projects"]
+            .as_array()
+            .expect("planned projects");
+        let proposed = |name| {
+            projects
+                .iter()
+                .find(|project| project["name"] == name)
+                .and_then(|project| project["proposed"].as_str())
+        };
+        assert_eq!(proposed("shared"), Some("2.0.0"));
+        assert_eq!(proposed("worker"), Some(worker));
+        assert_eq!(proposed("unrelated"), unrelated);
+        assert_eq!(
+            proposed("web"),
+            Some(if strategy == "fixed" {
+                "3.0.0"
+            } else {
+                "2.4.2"
+            })
+        );
+        let position = |name| {
+            projects
+                .iter()
+                .position(|project| project["name"] == name)
+                .expect("project is planned")
+        };
+        assert!(position("shared") < position("web"));
+        assert!(position("shared") < position("worker"));
+        let edits = data["data"]["dependencyUpdates"]
+            .as_array()
+            .expect("dependency proposals");
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0]["previous"], "^1.2.0");
+        assert_eq!(edits[0]["proposed"], "^2.0.0");
+        assert_eq!(edits[0]["manifest"], "web/package.json#dependencies.shared");
+        assert!(
+            projects[position("worker")]["reasons"]
+                .as_array()
+                .expect("why")
+                .iter()
+                .any(|reason| reason["kind"] == "dependency-range")
+        );
+        if strategy != "independent" {
+            assert!(
+                projects[position("worker")]["reasons"]
+                    .as_array()
+                    .expect("why")
+                    .iter()
+                    .any(|reason| reason["kind"] == "shared-version-group")
+            );
+        }
+        assert!(
+            data["data"]["changelog"]
+                .as_str()
+                .expect("changelog")
+                .contains("change the public API")
+        );
+    }
+    assert_eq!(git(root, &["show-ref"]), refs);
+    assert_eq!(
+        fs::read_to_string(root.join("shared/package.json")).expect("dirty file"),
+        dirty
+    );
+}
+
+#[test]
+fn monorepo_reports_dependency_cycles_with_the_project_path() {
+    let (checkout, _) = detached();
+    let root = checkout.path();
+    for (name, dependency) in [("left", "right"), ("right", "left")] {
+        fs::create_dir(root.join(name)).expect("fixture project");
+        let data = serde_json::json!({"name": name, "version": "1.0.0", "dependencies": {dependency:"^1.0.0"}});
+        fs::write(root.join(name).join("package.json"), data.to_string()).expect("cycle fixture");
+    }
+    git(root, &["add", "--", "left", "right"]);
+    git(root, &["commit", "-m", "feat: add a cyclic fixture"]);
+    let policy = r#"version: 1
+workflow: {profile: gitflow}
+monorepo:
+  strategy: independent
+  projects:
+    - {name: left, path: left, versionFile: package.json, tagPattern: 'left/v{version}'}
+    - {name: right, path: right, versionFile: package.json, tagPattern: 'right/v{version}'}
+"#;
+    fs::write(root.join("policy.yaml"), policy).expect("cycle graph policy");
+    let data = json(
+        &arlott(
+            root,
+            &["release", "preview", "--config", "policy.yaml", "--json"],
+            false,
+        ),
+        4,
+    );
+    assert_eq!(data["diagnostics"][0]["key"], "monorepo.dependency_cycle");
+    assert_eq!(
+        data["diagnostics"][0]["details"]["cycle"],
+        serde_json::json!(["left", "right", "left"])
+    );
+}

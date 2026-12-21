@@ -1,6 +1,7 @@
 mod commit;
 mod config;
 mod history;
+mod monorepo;
 mod output;
 mod release;
 mod trust;

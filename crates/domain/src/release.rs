@@ -356,7 +356,7 @@ impl Policy {
     }
 }
 
-fn bump(current: &Semver, bump: Bump) -> Result<Semver, Error> {
+pub(crate) fn bump(current: &Semver, bump: Bump) -> Result<Semver, Error> {
     match bump {
         Bump::None => Ok(Semver::new(current.major, current.minor, current.patch)),
         Bump::Patch => Ok(Semver::new(

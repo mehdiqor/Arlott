@@ -6,6 +6,63 @@ use arlott_application::{
 };
 
 impl Git {
+    pub async fn release_blob(
+        &self,
+        location: &RepositoryLocation,
+        head: &ObjectId,
+        path: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, GitError> {
+        if path.is_empty()
+            || path.contains(['\0', '\\'])
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(GitError::InvalidOutput("project manifest path"));
+        }
+        let object = format!("{}:{path}", head.as_str());
+        self.checked(
+            location.command_directory(),
+            &["cat-file", "blob", &object],
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn release_paths(
+        &self,
+        location: &RepositoryLocation,
+        commit: &ObjectId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Vec<u8>>, GitError> {
+        let output = self
+            .checked(
+                location.command_directory(),
+                &[
+                    "diff-tree",
+                    "--root",
+                    "-m",
+                    "-r",
+                    "--no-commit-id",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--name-only",
+                    "-z",
+                    commit.as_str(),
+                    "--",
+                ],
+                cancel,
+            )
+            .await?;
+        if output.is_empty() {
+            return Ok(Vec::new());
+        }
+        let paths = output
+            .strip_suffix(b"\0")
+            .ok_or(GitError::InvalidOutput("changed paths"))?;
+        Ok(paths.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
+    }
+
     pub async fn release_tags(
         &self,
         location: &RepositoryLocation,

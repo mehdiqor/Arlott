@@ -71,6 +71,14 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn project_issue(key: &'static str, message: String, details: Value) -> Self {
+        Self {
+            exit: 4,
+            key,
+            message,
+            details: Some(details),
+        }
+    }
     pub fn release(error: arlott_domain::release::Error) -> Self {
         use arlott_domain::release::Error;
         let (key, message) = match error {

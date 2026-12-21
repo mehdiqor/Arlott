@@ -14,6 +14,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Workflow | [Pin a guarded plan to observed refs and roles](guarded-workflow-plans.md) | Verified | R02, T08, T11 |
 | Trust and credentials | [Bind a grant to current executable and dependency bytes](content-bound-trust.md) | Verified | R11, T09, T11, T16, T38 |
 | Releases | [Select a baseline from reachable tags by precedence](reachable-release-baselines.md) | Verified | R07, T25, T26, T28 |
+| Monorepo | [Compute dependent bumps from pinned version files](pinned-monorepo-dependencies.md) | Verified | R08, T26, T27 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |

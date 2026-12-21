@@ -17,6 +17,7 @@ crates/
   graph/               topology, lane layout and viewport queries
   storage/             SQLite and cache adapters
   config/              YAML, JSON and schema
+  manifests/           pinned project discovery and dependency ranges
   security/            trust and credentials
   plugins/             WASM and external host adapters
 providers/             github, gitlab, azure-devops, bitbucket

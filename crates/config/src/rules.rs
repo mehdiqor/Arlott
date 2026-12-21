@@ -287,6 +287,7 @@ pub(crate) fn protect(
         "/execution/mode",
         "/exceptions",
         "/release",
+        "/monorepo",
     ] {
         if value.pointer(path) != trusted.pointer(path) {
             return Err(reject(path));

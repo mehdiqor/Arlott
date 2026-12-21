@@ -40,9 +40,9 @@ Deliver an independently useful offline validator with an identical CI contract.
 
 Establish the safety boundary before any automatic writes.
 
-- [ ] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
+- [x] **T09 · Implement content manifest, external grants, credential resolution and redaction.** R11 · Requires T05.
   - Changing script bytes or dependencies blocks execution. A canary credential never appears in output or storage.
-  - Local acceptance checks passed. Linux CI failed because the fixture passed the debug Arlott binary, which exceeded the manifest file limit. A small fixture executable is used for the rerun. A protected-store fixture checks expiry, revocation, cancelled grants, changed scripts and dependencies, symlink retargeting, repository replacement and credential canaries. The CLI integration fixture checks actual manifest output. Native broker round-trips remain part of supported-host qualification. [Trust evidence](knowledge/content-bound-trust.md).
+  - Local acceptance checks passed. Linux CI failed because the fixture passed the debug Arlott binary, which exceeded the manifest file limit. The corrected fixture executable passed the [Linux rerun](https://github.com/mehdiqor/Arlott/actions/runs/50917477638/job/157177487048). A protected-store fixture checks expiry, revocation, cancelled grants, changed scripts and dependencies, symlink retargeting, repository replacement and credential canaries. The CLI integration fixture checks actual manifest output. Native broker round-trips remain part of supported-host qualification. [Trust evidence](knowledge/content-bound-trust.md).
 - [ ] **T10 · Create SQLite migrations, journal and compare-and-swap updates.** R16 · Requires T04.
   - Upgrade a populated prior fixture. Crash during a transaction and recover one valid revision.
 - [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.
@@ -91,8 +91,9 @@ Publish a multi-project release and recover safely from partial completion.
 - [x] **T25 · Resolve version baselines, channels, conventional bumps and changelogs.** R07 · Requires T07, T08.
   - Verify prerelease ordering, manual and calendar versions, separate maintenance lines and annotated tags.
   - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Executable fixtures exercise reachable annotated baselines, independent tag namespaces, numeric prerelease ordering, calendar counters, monotonic manual versions, existing tag conflicts and identical read-only changelog output. [Release baseline evidence](knowledge/reachable-release-baselines.md).
-- [ ] **T26 · Build project discovery and dependency propagation.** R08 · Requires T25.
+- [x] **T26 · Build project discovery and dependency propagation.** R08 · Requires T25.
   - Pass fixed, grouped and independent examples. Explain every change and identify cycles.
+  - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Real Git fixtures plan all three strategies from pinned manifests, preserve dirty version files, explain propagated bumps and report a cycle path. Reader fixtures verify all four supported manifest families and reject ambiguous JSON, inherited versions and XML DTDs. [Monorepo evidence](knowledge/pinned-monorepo-dependencies.md).
 - [ ] **T27 · Implement manifest adapters and transactional edit plan.** R08 · Requires T11, T26.
   - For each supported adapter compare golden diffs, untouched formatting, stale file protection and lockfile behavior.
 - [ ] **T28 · Coordinate protected release, signed tags, notes and return reviews.** R07 R15 · Requires T24, T27.

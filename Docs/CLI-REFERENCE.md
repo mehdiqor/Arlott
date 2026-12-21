@@ -55,7 +55,7 @@ Use `arlott trust inspect` to preview a content manifest and `trust grant` to sa
 
 ## Release previews
 
-Use `arlott release preview` to calculate a version and tag from a pinned local revision. `arlott changelog generate` renders the changelog for the same inputs. See [release previews](RELEASE.md#read-only-release-previews) for maintenance lines, channels and version schemes.
+Use `arlott release preview` to calculate a version and tag from a pinned local revision. `arlott changelog generate` renders the changelog for the same inputs. See [release previews](RELEASE.md#read-only-release-previews) for maintenance lines, channels and version schemes. In configured [monorepos](RELEASE.md#monorepo-planning), repeat `--project NAME` to select projects whose changes seed the plan.
 
 ## Stable output v1
 

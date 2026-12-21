@@ -10,6 +10,7 @@ arlott-application.workspace = true
 arlott-config.workspace = true
 arlott-domain.workspace = true
 arlott-git.workspace = true
+arlott-manifests.workspace = true
 arlott-security.workspace = true
 clap.workspace = true
 serde_json.workspace = true
