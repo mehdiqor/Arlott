@@ -118,8 +118,8 @@ Certify the complete experience on supported platforms before making a public re
 
 Task IDs preserve the original milestones. Complete T37 before qualifying release candidates.
 
-- [ ] **T33 · Establish the Tauri shell and typed React bridge.** R18 · Requires T02, T03.
-  - Prove repository isolation across two windows. Reject a stale window handle. Keep CLI independent of WebView libraries.
+- [x] **T33 · Establish the Tauri shell and typed React bridge.** R18 · Requires T02, T03.
+  - Native macOS smoke opened distinct repositories in two windows, refreshed and closed the second and verified the first retained its own branch. Run the desktop build and Rust tests in [the verification note](knowledge/window-scoped-desktop-sessions.md#consequences-and-verification). The Rust fixtures reject foreign, replaced and closed handles. Run `node scripts/check-architecture.mjs` to verify the CLI dependency graph.
 - [ ] **T34 · Implement Rust history indexing and layout.** R13 R19 · Requires T02.
   - Pass all topology and page boundary fixtures in GIT-GRAPH. Measure memory and first-page cost.
 - [ ] **T35 · Implement Canvas and WebGL views.** R19 · Requires T33, T34.

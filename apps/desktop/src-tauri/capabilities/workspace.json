@@ -1,0 +1,7 @@
+{
+  "identifier": "workspace",
+  "description": "Repository operations scoped to a native workspace window",
+  "windows": ["main", "repo-*"],
+  "local": true,
+  "permissions": ["allow-choose-repository", "allow-refresh-repository", "allow-new-workspace"]
+}

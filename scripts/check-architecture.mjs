@@ -63,3 +63,21 @@ for (const memberId of metadata.workspace_members) {
     }
   }
 }
+
+const cli = [...packages.values()].find((pkg) => pkg.name === 'arlott' &&
+  join(pkg.manifest_path) === join(metadata.workspace_root, 'apps/cli/Cargo.toml'));
+if (cli) {
+  const pending = [cli.id];
+  const seen = new Set();
+  while (pending.length > 0) {
+    const id = pending.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const dependency = packages.get(id);
+    if (/^(tauri|wry|webkit2gtk|webview2-com)(-|$)/.test(dependency.name)) {
+      console.error(`CLI dependency graph pulls in a desktop runtime: ${dependency.name}`);
+      process.exitCode = 1;
+    }
+    pending.push(...(nodes.get(id)?.dependencies ?? []));
+  }
+}

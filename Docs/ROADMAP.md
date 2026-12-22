@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
-| Implementation | **10 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T26 · R08 is verified locally. |
-| Next ready | T33 · Desktop shell and typed bridge. T34 · Git graph indexing is also ready. |
+| Implementation | **11 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T33 · R18 verified. |
+| Next ready | T34 · Git graph indexing. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T26 passed pinned monorepo discovery and dependency propagation fixtures. [Monorepo evidence](knowledge/pinned-monorepo-dependencies.md). T27 retains its T11 dependency. |
+| Latest update | T33 passed native macOS smoke with two disposable repositories, stale handle regression tests and the CLI dependency check. [Desktop evidence](knowledge/window-scoped-desktop-sessions.md). |
 
 ## Project preparation
 
@@ -55,7 +55,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 - [ ] R15 · PR lifecycle, provider approvals and protected merges · T18–T24, T28
 - [ ] R16 · SQLite journal and remote handoff · T04, T10, T23
 - [ ] R17 · Rust workspace and dependency boundaries · T01, T30, T32
-- [ ] R18 · Tauri desktop, staging, conflicts and workflow designer · T33, T36, T37, T30
+- [ ] R18 · Tauri desktop, staging, conflicts and workflow designer · T33, T36, T37, T30 · [window scopes](knowledge/window-scoped-desktop-sessions.md)
 - [ ] R19 · Rust graph layout and Canvas/WebGL rendering · T34, T35, T37, T30
 - [ ] R20 · Optional AI, model selection and consent · T38–T41, T30 · [routing](knowledge/ai-routing-privacy.md)
 
@@ -65,7 +65,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 ## Parallel desktop track
 
-T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. Begin T34 after T02 and T33 after T03. Both converge at T35. T37 blocks T30 and T31. T32 remains the final review.
+T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 is ready after T02. T33 and T34 converge at T35. T37 blocks T30 and T31. T32 remains the final review.
 
 ## Optional AI track
 

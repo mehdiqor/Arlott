@@ -1,0 +1,28 @@
+[package]
+name = "arlott-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+arlott-application = { path = "../../../crates/application" }
+arlott-git = { path = "../../../crates/git" }
+serde = { version = "1", features = ["derive"] }
+tauri = "2.13.1"
+tauri-plugin-dialog = "2.9.0"
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[dev-dependencies]
+tempfile = "3.27"
+tokio = { version = "1", features = ["macros", "rt"] }

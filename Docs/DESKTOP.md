@@ -14,6 +14,18 @@ Background operations | Pending reviews and conflicts | Resume / inspect
 
 The Rust side owns repository handles and validates all mutations. Use typed commands scoped to a window and capability. Never pass arbitrary shell commands from the WebView. Keep credentials outside the frontend. Preview changes in the same execution engine as CLI and enforce identical approvals and journaling.
 
+## Run the desktop shell
+
+Install the native [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for the host, then run from the repository root:
+
+```sh
+cd apps/desktop
+npm ci
+npm run tauri dev
+```
+
+Use **Open repository** to select a checkout in the native picker, **New window** to open a separate workspace and **Refresh** to read the current checkout again. The toolbar also exposes keyboard shortcuts. Each window shows the selected worktree, HEAD, index summary, remotes and registered worktrees. The standalone [native Cargo workspace](SOLUTION-STRUCTURE.md) uses the shared read handler. See [window scopes and verification](knowledge/window-scoped-desktop-sessions.md).
+
 ## Acceptance journeys
 
 | Area | Demonstration |

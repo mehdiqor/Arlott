@@ -28,7 +28,7 @@ tests/ · benchmarks/ · schemas/ · packaging/ · Docs/
 
 ## Allowed references
 
-Domain has no dependency on Git, SQLite, Tauri or provider clients. Application owns ports. Adapters implement them. Graph consumes normalized immutable facts. CLI, TUI and Desktop use the same handlers. Only composition roots wire concrete services. SDK types are versioned independently. Fail CI on forbidden Cargo edges, including feature combinations that pull Desktop into CLI builds.
+Domain has no dependency on Git, SQLite, Tauri or provider clients. Application owns ports. Adapters implement them. Graph consumes normalized immutable facts. CLI, TUI and Desktop use the same handlers. Only composition roots wire concrete services. SDK types are versioned independently. Fail CI on forbidden Cargo edges, including feature combinations that pull Desktop into CLI builds. The [native desktop Cargo workspace](../apps/desktop/src-tauri/Cargo.toml) owns the Tauri dependency graph and imports application and Git crates from the root workspace.
 
 Start with the smallest buildable workspace. Split modules into crates when independent testing, packaging or a dependency boundary justifies it. Keep provider adapters independent of each other. Hook and automation paths must work without initializing the terminal UI. Third-party plugins depend only on public contracts and must not import domain or storage internals.
 
