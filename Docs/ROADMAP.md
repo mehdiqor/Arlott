@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
-| Implementation | **11 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T33 · R18 verified. |
-| Next ready | T34 · Git graph indexing. |
+| Implementation | **12 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T34 · R13, R19 verified. |
+| Next ready | T35 · Canvas and WebGL views. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T33 passed native macOS smoke with two disposable repositories, stale handle regression tests and the CLI dependency check. [Desktop evidence](knowledge/window-scoped-desktop-sessions.md). |
+| Latest update | T34 passed Git parent parity and stable paging on Windows. [Graph verification and measurements](knowledge/pinned-graph-history.md). |
 
 ## Project preparation
 
@@ -63,9 +63,11 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 - [ ] D01 · Distribution · Proposed. Cargo archives omit both repository license texts. Include both texts and complete publish metadata in every first-party package. Verify clean archive contents before qualifying T31. Depends on T04 and the staging package layout. [Evidence](knowledge/packaging-provider-preflight.md).
 
+- [ ] D02 · Git graph · Proposed. Reftable starts a Git process for each commit, which can make deep histories hit the walk timeout. Profile a packed 100k reftable fixture and verify any batched reader preserves pinned IDs, missing-parent markers and cancellation. Depends on T34. [Reader and fixture details](knowledge/pinned-graph-history.md).
+
 ## Parallel desktop track
 
-T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 is ready after T02. T33 and T34 converge at T35. T37 blocks T30 and T31. T32 remains the final review.
+T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 passed after T02. Both prerequisites for T35 are verified. T37 blocks T30 and T31. T32 remains the final review.
 
 ## Optional AI track
 

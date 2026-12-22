@@ -22,7 +22,7 @@ pub enum Head {
     Unborn { name: String },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ObjectId(String);
 
 impl ObjectId {

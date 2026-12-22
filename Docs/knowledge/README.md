@@ -16,6 +16,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Releases | [Select a baseline from reachable tags by precedence](reachable-release-baselines.md) | Verified | R07, T25, T26, T28 |
 | Monorepo | [Compute dependent bumps from pinned version files](pinned-monorepo-dependencies.md) | Verified | R08, T26, T27 |
 | Desktop | [Bind repository handles to their native window](window-scoped-desktop-sessions.md) | Verified | R18, T33 |
+| Git graph | [Build graph pages from pinned Git history](pinned-graph-history.md) | Verified on Windows | R13, R19, T34 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |

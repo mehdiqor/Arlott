@@ -1,13 +1,13 @@
 use command_group::{AsyncCommandGroup, AsyncGroupChild};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     io,
     path::Path,
     process::{ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
     time::sleep,
 };
@@ -73,7 +73,7 @@ pub(crate) async fn run(
     executable: &OsStr,
     directory: &Path,
     args: &[&OsStr],
-    overrides: &[(OsString, OsString)],
+    input: Option<&[u8]>,
     timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<Output, ProcessError> {
@@ -85,7 +85,11 @@ pub(crate) async fn run(
     command
         .args(args)
         .current_dir(directory)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (name, _) in std::env::vars_os() {
@@ -95,7 +99,6 @@ pub(crate) async fn run(
         }
     }
     command
-        .envs(overrides.iter().map(|(name, value)| (name, value)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
@@ -114,6 +117,7 @@ pub(crate) async fn run(
         .0
         .as_mut()
         .ok_or(io::Error::other("missing child process"))?;
+    let stdin = child.inner().stdin.take();
     let mut stdout = child
         .inner()
         .stdout
@@ -130,10 +134,17 @@ pub(crate) async fn run(
         () = cancellation.cancelled() => Err(ProcessError::Cancelled),
         () = sleep(timeout) => Err(ProcessError::TimedOut),
         output = async {
-            let (status, stdout, stderr) = tokio::try_join!(
+            let (status, stdout, stderr, ()) = tokio::try_join!(
                 async { child.wait().await.map_err(ProcessError::Io) },
                 drain(&mut stdout),
                 drain(&mut stderr),
+                async {
+                    if let Some(input) = input {
+                        let mut stdin = stdin.ok_or_else(|| io::Error::other("missing stdin pipe"))?;
+                        stdin.write_all(input).await?;
+                    }
+                    Ok(())
+                },
             )?;
             Ok(Output { status, stdout, stderr })
         } => output,
@@ -180,7 +191,7 @@ mod tests {
             OsStr::new("/bin/sh"),
             cwd,
             &[OsStr::new("-c"), OsStr::new(script)],
-            &[],
+            None,
             timeout,
             cancel,
         )
