@@ -421,3 +421,50 @@ async fn packed_graph_first_page_cost() {
         );
     }
 }
+
+#[tokio::test]
+async fn graph_queries_use_pinned_objects_and_literal_paths() {
+    let fixture = Fixture::new(&[]);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let root = fixture.commit();
+    std::fs::write(fixture.repository.join("selected.txt"), "fixture\n").unwrap();
+    fixture.run(&["add", "--", "selected.txt"]);
+    let tip = fixture.commit();
+    let (pins, commits) = git
+        .graph_history(&fixture.repository, &cancel)
+        .await
+        .unwrap();
+    assert!(
+        commits
+            .iter()
+            .all(|commit| commit.author == "Arlott Fixture")
+    );
+    let root_id = arlott_application::git::ObjectId::from_hex(&root).unwrap();
+    let tip_id = arlott_application::git::ObjectId::from_hex(&tip).unwrap();
+    fixture.run(&["reset", "--hard", &root]);
+    assert_eq!(
+        git.graph_path_matches(&pins, "selected.txt", None, &cancel)
+            .await
+            .unwrap(),
+        std::collections::HashSet::from([tip_id.clone()])
+    );
+    assert!(
+        git.graph_path_matches(&pins, "*.txt", Some(&tip_id), &cancel)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        git.graph_changed_paths(&pins, Some(&root_id), &tip_id, &cancel)
+            .await
+            .unwrap(),
+        vec![b"selected.txt".to_vec()]
+    );
+    assert!(
+        git.graph_message(&pins, tip_id, &cancel)
+            .await
+            .unwrap()
+            .starts_with(b"fixture:")
+    );
+}

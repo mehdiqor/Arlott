@@ -36,4 +36,4 @@ The Windows workspace suite and Clippy passed. A separate WSL attempt passed the
 
 ## Revisit when
 
-T35 binds index lifetimes to desktop sessions and integrates working-tree status and filters. Measure dense histories and compare backend cost across operating systems before tuning index or page storage. Reftable currently uses one bounded Git command per commit. Profile it against representative deep histories before setting reftable performance expectations.
+The [desktop viewport](window-scoped-graph-viewport.md) binds index lifetimes to native windows and integrates a working-tree summary and filters. Measure dense histories and compare backend cost across operating systems before tuning index or page storage. Reftable currently uses one bounded Git command per commit. Profile it against representative deep histories before setting reftable performance expectations.

@@ -1,6 +1,7 @@
 //! Read-only repository inspection and guarded Git mutations.
 
 mod graph;
+mod graph_queries;
 mod history;
 mod process;
 mod release;

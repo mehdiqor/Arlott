@@ -32,6 +32,8 @@ Use bounded, cancellable [Tauri requests](https://v2.tauri.app/develop/calling-r
 
 ## Rendering and actions
 
+See [the desktop viewport implementation and tests](knowledge/window-scoped-graph-viewport.md) for the current read-only history, filters, comparison and renderer behavior.
+
 Start with Canvas 2D as the reference renderer. Share one geometry stream and hit-test index with WebGL. Use WebGL for dense views when measurements justify it. On [WebGL context loss](https://developer.mozilla.org/en-US/docs/Web/API/HTMLCanvasElement/webglcontextlost_event), switch to Canvas 2D, retaining scroll, selection and zoom. Recreate GPU resources from retained geometry. Keep an accessible DOM list with keyboard selection, parent navigation and screen-reader labels.
 
 Compare two revisions, filter by path, author, date, tag or branch and jump to a ref. Show workflow violations on the affected IDs. Dragging a commit onto another branch opens a cherry-pick preview. Dragging a branch opens a merge preview. No drop executes Git directly. Revalidate source and destination on confirmation.

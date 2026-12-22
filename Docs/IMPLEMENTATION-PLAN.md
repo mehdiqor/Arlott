@@ -123,8 +123,9 @@ Task IDs preserve the original milestones. Complete T37 before qualifying releas
 - [x] **T34 · Implement Rust history indexing and layout.** R13 R19 · Requires T02.
   - Pass the topology and page boundary fixtures in [Git graph](GIT-GRAPH.md). Measure memory and first-page cost.
   - `cargo test --workspace --all-features --locked` passed on Windows x64 with Git 2.56.0.windows.4. The repository fixtures compare raw parent IDs in files, SHA-256 and reftable repositories and exercise shallow and missing parents, linked worktrees and ref movement. The layout fixtures cover stable 1-, 50- and 500-row paging. See the [commands and measurements](knowledge/pinned-graph-history.md#consequences-and-verification).
-- [ ] **T35 · Implement Canvas and WebGL views.** R19 · Requires T33, T34.
+- [x] **T35 · Implement Canvas and WebGL views.** R19 · Requires T33, T34.
   - Test scrolling, filtering, comparison, accessibility and simulated context loss without losing the selected revision.
+  - Four Windows native tests, a WebView2 smoke test and three Edge browser journeys passed. The browser tests exercised real context loss and restoration, keyboard parent navigation, stale paging, filtering and two-revision changed-file comparison. A disposable Git fixture verified literal path queries and comparison after HEAD moved. [Commands and scope](knowledge/window-scoped-graph-viewport.md#consequences-and-verification).
 - [ ] **T36 · Build the full Git client workflows.** R18 · Requires T15, T35.
   - Complete desktop history, editing, worktree, conflict, LFS, submodule and signing journeys in DESKTOP.
 - [ ] **T37 · Integrate workflow tools and administration.** R05 R18 R19 · Requires T17, T28, T36.

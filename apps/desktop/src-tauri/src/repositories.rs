@@ -1,3 +1,4 @@
+use crate::graph::GraphSlot;
 use arlott_application::git::{Head, ReadError, RepositoryLocation, RepositorySnapshot};
 use arlott_application::inspection::{self, InspectionError};
 use arlott_git::{CancellationToken, Git};
@@ -5,7 +6,7 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -18,6 +19,10 @@ pub(crate) enum BridgeError {
     Cancelled,
     ReadFailed,
     WindowFailed,
+    StaleGraph,
+    InvalidGraphQuery,
+    GraphLimit,
+    GraphTimeout,
 }
 
 #[derive(Clone, Serialize)]
@@ -128,10 +133,11 @@ struct Window {
 }
 
 #[derive(Clone)]
-struct Binding {
+pub(crate) struct Binding {
     handle: String,
-    location: RepositoryLocation,
-    cancellation: CancellationToken,
+    pub(crate) location: RepositoryLocation,
+    pub(crate) cancellation: CancellationToken,
+    pub(crate) graph: Arc<Mutex<GraphSlot>>,
 }
 
 #[derive(Clone)]
@@ -215,6 +221,7 @@ impl Repositories {
             handle: handle.clone(),
             location: snapshot.location.clone(),
             cancellation: CancellationToken::new(),
+            graph: Arc::default(),
         };
         if let Some(previous) = window.binding.replace(binding) {
             previous.cancellation.cancel();
@@ -237,7 +244,7 @@ impl Repositories {
         Ok(RepositoryView::from_snapshot(handle.into(), snapshot))
     }
 
-    fn binding(&self, label: &str, handle: &str) -> Result<Binding, BridgeError> {
+    pub(crate) fn binding(&self, label: &str, handle: &str) -> Result<Binding, BridgeError> {
         self.lock()?
             .windows
             .get(label)

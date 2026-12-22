@@ -32,6 +32,7 @@ pub struct Commit {
     pub parents: Vec<ObjectId>,
     pub time: i64,
     pub subject: String,
+    pub author: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +76,12 @@ pub struct Row {
 pub struct Cursor {
     snapshot: u64,
     row: usize,
+}
+
+impl Cursor {
+    pub fn row(&self) -> usize {
+        self.row
+    }
 }
 
 #[derive(Debug)]
@@ -207,6 +214,25 @@ impl GraphIndex {
             positions,
             partial,
         })
+    }
+
+    pub fn snapshot_id(&self) -> u64 {
+        self.snapshot
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn page_from(&self, row: usize, count: usize) -> Result<Page<'_>, PageError> {
+        if row > self.len() {
+            return Err(PageError::StaleCursor);
+        }
+        self.page(Some(self.cursor(row)), count)
     }
 
     pub fn pins(&self) -> &PinnedHistory {

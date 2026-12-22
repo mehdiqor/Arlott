@@ -2,6 +2,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import appIcon from "../src-tauri/icons/icon.png";
 import { describeError, workspaceBridge, type RepositoryView } from "./bridge";
+import { HistoryGraph } from "./HistoryGraph";
 import "./workspace.css";
 
 function branchLabel(head: RepositoryView["head"]) {
@@ -75,6 +76,20 @@ function RepositorySummary({ repository }: { repository: RepositoryView }) {
           ))}
         </ul>
       </section>
+    </>
+  );
+}
+
+function RepositoryWorkspace({ repository }: { repository: RepositoryView }) {
+  const [history, showHistory] = useState(true);
+  return (
+    <>
+      <nav className="repository-tabs" aria-label="Repository views">
+        <button type="button" aria-pressed={history} onClick={() => showHistory(true)}>History</button>
+        <button type="button" aria-pressed={!history} onClick={() => showHistory(false)}>Overview</button>
+      </nav>
+      <div hidden={!history}><HistoryGraph repository={repository} /></div>
+      <div hidden={history}><RepositorySummary repository={repository} /></div>
     </>
   );
 }
@@ -184,7 +199,7 @@ function Workspace() {
         </aside>
         <main aria-busy={busy !== null} className={repository ? "repository" : "repository empty"}>
           {error && <p role="alert" className="error">{error}</p>}
-          {repository ? <RepositorySummary repository={repository} /> : (
+          {repository ? <RepositoryWorkspace key={repository.handle} repository={repository} /> : (
             <section className="welcome">
               <span className="branch-glyph" aria-hidden />
               <h1>Open a Git repository</h1>

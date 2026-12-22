@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
-| Implementation | **12 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T34 · R13, R19 verified. |
-| Next ready | T35 · Canvas and WebGL views. |
-| Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T34 passed Git parent parity and stable paging on Windows. [Graph verification and measurements](knowledge/pinned-graph-history.md). |
+| Implementation | **13 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T35 · R19 verified. |
+| Next ready | No unblocked task. T36 now waits for T15. |
+| Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. T36 needs T15 before desktop workflow integration can start. |
+| Latest update | T35 passed window-scope, Git query and browser checks for paging, filtering, comparison, keyboard selection and WebGL recovery. [Desktop graph evidence](knowledge/window-scoped-graph-viewport.md). |
 
 ## Project preparation
 
@@ -67,7 +67,7 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 ## Parallel desktop track
 
-T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 passed after T02. Both prerequisites for T35 are verified. T37 blocks T30 and T31. T32 remains the final review.
+T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 passed after T02. T35 passed after T33 and T34. T36 also requires T15. T37 blocks T30 and T31. T32 remains the final review.
 
 ## Optional AI track
 

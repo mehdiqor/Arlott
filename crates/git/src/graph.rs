@@ -65,6 +65,14 @@ impl Git {
         Ok((pins, commits))
     }
 
+    pub(super) fn check_graph_boundary(&self, pins: &PinnedHistory) -> Result<(), GitError> {
+        crate::history::reject_grafts(&pins.location)?;
+        if shallow_boundary(&pins.location.common_dir.join("shallow"))? != pins.shallow {
+            return Err(GitError::Changed);
+        }
+        Ok(())
+    }
+
     async fn graph_pins(
         &self,
         location: &RepositoryLocation,
@@ -341,13 +349,20 @@ fn decode(id: &ObjectId, raw: &[u8], kind: gix::hash::Kind) -> Result<Commit, Gi
         .split(|byte| *byte == b'\n')
         .next()
         .unwrap_or_default();
-    let preview = &first_line[..first_line.len().min(256)];
+    let author = object.author().map_err(object_read)?;
     Ok(Commit {
         id: id.clone(),
         parents,
         time,
-        subject: String::from_utf8_lossy(preview).trim_end().to_owned(),
+        subject: preview(first_line),
+        author: preview(author.name),
     })
+}
+
+fn preview(raw: &[u8]) -> String {
+    String::from_utf8_lossy(&raw[..raw.len().min(256)])
+        .trim_end()
+        .to_owned()
 }
 
 fn gix_id(id: &ObjectId) -> Result<gix::ObjectId, GitError> {

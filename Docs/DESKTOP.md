@@ -24,7 +24,7 @@ npm ci
 npm run tauri dev
 ```
 
-Use **Open repository** to select a checkout in the native picker, **New window** to open a separate workspace and **Refresh** to read the current checkout again. The toolbar also exposes keyboard shortcuts. Each window shows the selected worktree, HEAD, index summary, remotes and registered worktrees. The standalone [native Cargo workspace](SOLUTION-STRUCTURE.md) uses the shared read handler. See [window scopes and verification](knowledge/window-scoped-desktop-sessions.md).
+Use **Open repository** to select a checkout in the native picker, **New window** to open a separate workspace and **Refresh** to read the current checkout again. The toolbar also exposes keyboard shortcuts. History opens the [paged commit graph](GIT-GRAPH.md) with Canvas 2D, an optional WebGL renderer, search, filters and changed-file comparison. Overview shows the selected worktree, HEAD, index summary, remotes and registered worktrees. The standalone [native Cargo workspace](SOLUTION-STRUCTURE.md) uses the shared read handler. See [window scopes and verification](knowledge/window-scoped-desktop-sessions.md).
 
 ## Acceptance journeys
 

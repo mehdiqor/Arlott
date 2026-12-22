@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod graph;
 mod repositories;
 
 use repositories::{BridgeError, Repositories, RepositoryView};
@@ -83,7 +84,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             choose_repository,
             refresh_repository,
-            new_workspace
+            new_workspace,
+            graph::graph_open,
+            graph::graph_cancel,
+            graph::graph_window,
+            graph::graph_locate,
+            graph::graph_details
         ])
         .run(tauri::generate_context!())
         .expect("run Arlott Desktop");

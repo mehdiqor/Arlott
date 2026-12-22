@@ -14,6 +14,7 @@ fn commit(n: usize, time: i64, parents: &[usize]) -> Commit {
         parents: parents.iter().copied().map(id).collect(),
         time,
         subject: format!("Commit {n}"),
+        author: "Fixture".into(),
     }
 }
 
