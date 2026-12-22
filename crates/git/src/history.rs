@@ -96,15 +96,7 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
         let cwd = location.command_directory();
-        match std::fs::symlink_metadata(location.common_dir.join("info/grafts")) {
-            Ok(_) => {
-                return Err(GitError::IncompleteHistory(
-                    "legacy grafts can change the commit graph",
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ProcessError::Io(error).into()),
-        }
+        reject_grafts(location)?;
         let shallow = self
             .checked(cwd, &["rev-parse", "--is-shallow-repository"], cancel)
             .await?;
@@ -262,4 +254,17 @@ fn record(id: ObjectId, message: &[u8], total: &mut usize) -> Result<CommitRecor
         id,
         message: message.to_vec(),
     })
+}
+
+pub(super) fn reject_grafts(location: &RepositoryLocation) -> Result<(), GitError> {
+    match std::fs::symlink_metadata(location.common_dir.join("info/grafts")) {
+        Ok(_) => {
+            return Err(GitError::IncompleteHistory(
+                "legacy grafts can change the commit graph",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ProcessError::Io(error).into()),
+    }
+    Ok(())
 }

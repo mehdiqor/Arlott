@@ -45,6 +45,10 @@ const messages = {
   cancelled: "Repository inspection was cancelled.",
   readFailed: "Git could not read the selected repository. Check access and try again.",
   windowFailed: "The workspace window could not be opened. Try again.",
+  staleGraph: "This graph snapshot expired. Refresh the repository.",
+  invalidGraphQuery: "Check the filter, revision or date range and try again.",
+  graphLimit: "This graph request exceeds the local limit. Use a narrower filter.",
+  graphTimeout: "Git history took too long to read. Refresh to retry.",
 } as const;
 
 export function describeError(error: unknown) {

@@ -1,6 +1,7 @@
 //! Read-only repository inspection and guarded Git mutations.
 
 mod graph;
+mod graph_queries;
 mod history;
 mod process;
 mod release;
@@ -239,7 +240,7 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<process::Output, ProcessError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        process::run(&self.executable, cwd, &args, &[], self.timeout, cancel).await
+        process::run(&self.executable, cwd, &args, None, self.timeout, cancel).await
     }
 
     async fn checked(

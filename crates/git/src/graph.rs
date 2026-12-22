@@ -1,209 +1,210 @@
 use crate::{CancellationToken, Git, GitError, ProcessError, process, snapshot};
 use arlott_application::{
     git::{Head, ObjectId, RepositoryLocation},
-    graph::{Commit, History, HistorySource, RefTip, ReplacementPolicy},
+    graph::{Commit, PinnedHistory, RefTip},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::HashSet,
     ffi::OsStr,
-    io,
+    io::{self, Read},
     path::Path,
 };
+
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+const MAX_OBJECTS: usize = 2_000_000;
 const MAX_COMMIT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_SUBJECT_BYTES: usize = 240;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Backend {
-    Files,
-    Reftable,
-}
+const MAX_PARENT_LINKS: usize = 8_000_000;
 
 impl Git {
-    /// Read the history reachable from commit-valued local refs and the selected HEAD.
-    /// Ref movement and history-boundary changes invalidate the in-flight observation.
     pub async fn graph_history(
         &self,
-        directory: &Path,
+        cwd: &Path,
         cancel: &CancellationToken,
-    ) -> Result<History, GitError> {
-        let location = self.discover(directory, cancel).await?;
-        let (source, backend) = self.graph_source(&location, cancel).await?;
-        let walk = Walk::new(&source);
-        let walk = match backend {
-            Backend::Files => {
-                let git_dir = location.git_dir.clone();
+    ) -> Result<(PinnedHistory, Vec<Commit>), GitError> {
+        let location = self.discover(cwd, cancel).await?;
+        let pins = self.graph_pins(&location, cancel).await?;
+        let storage = self
+            .checked(
+                location.command_directory(),
+                &["rev-parse", "--show-ref-format"],
+                cancel,
+            )
+            .await?;
+        let walk = Walk::new(&pins);
+        let commits = match storage.as_slice() {
+            b"files\n" | b"--show-ref-format\n" => {
+                let directory = location.git_dir.clone();
                 let worker_cancel = cancel.child_token();
-                let _stop_worker = worker_cancel.clone().drop_guard();
+                let _guard = worker_cancel.clone().drop_guard();
                 let worker =
-                    tokio::task::spawn_blocking(move || read_files(&git_dir, walk, &worker_cancel));
+                    tokio::task::spawn_blocking(move || read_gix(&directory, walk, &worker_cancel));
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(ProcessError::Cancelled.into()),
                     () = tokio::time::sleep(self.timeout) => return Err(ProcessError::TimedOut.into()),
-                    result = worker => result.map_err(object_error)??,
+                    result = worker => result.map_err(object_read)??,
                 }
             }
-            Backend::Reftable => self.read_reftable(&location, walk, cancel).await?,
+            b"reftable\n" => self.graph_cli_walk(&location, walk, cancel).await?,
+            _ => return Err(GitError::InvalidOutput("reference storage format")),
         };
-        let (after, after_backend) = self.graph_source(&location, cancel).await?;
-        if self.discover(directory, cancel).await? != location
-            || after != source
-            || after_backend != backend
+        if self.discover(cwd, cancel).await? != location
+            || self.graph_pins(&location, cancel).await? != pins
         {
             return Err(GitError::Changed);
         }
-
-        Ok(History {
-            source,
-            commits: walk.commits,
-            missing_parents: walk.missing,
-        })
+        Ok((pins, commits))
     }
 
-    async fn graph_source(
+    pub(super) fn check_graph_boundary(&self, pins: &PinnedHistory) -> Result<(), GitError> {
+        crate::history::reject_grafts(&pins.location)?;
+        if shallow_boundary(&pins.location.common_dir.join("shallow"))? != pins.shallow {
+            return Err(GitError::Changed);
+        }
+        Ok(())
+    }
+
+    async fn graph_pins(
         &self,
         location: &RepositoryLocation,
         cancel: &CancellationToken,
-    ) -> Result<(HistorySource, Backend), GitError> {
-        match std::fs::symlink_metadata(location.common_dir.join("info/grafts")) {
-            Ok(_) => {
-                return Err(GitError::IncompleteHistory(
-                    "legacy grafts can change history",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ProcessError::Io(error).into()),
-        }
+    ) -> Result<PinnedHistory, GitError> {
         let cwd = location.command_directory();
-        let (head, storage, shallow_path, refs) = tokio::try_join!(
-            self.cli_head(cwd, cancel),
-            self.checked(cwd, &["rev-parse", "--show-ref-format"], cancel),
-            self.checked(
+        crate::history::reject_grafts(location)?;
+        let shallow = shallow_boundary(&location.common_dir.join("shallow"))?;
+        let (refs_output, symbolic) = tokio::try_join!(
+            self.command(
                 cwd,
                 &[
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-path",
-                    "shallow"
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)",
+                    "refs/heads/",
+                    "refs/remotes/",
+                    "refs/tags/",
                 ],
-                cancel
+                cancel,
             ),
-            async {
-                self.command(
-                    cwd,
-                    &[
-                        "for-each-ref",
-                        "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)",
-                    ],
-                    cancel,
-                )
-                .await
-                .map_err(GitError::from)
-            },
+            self.command(cwd, &["symbolic-ref", "--quiet", "HEAD"], cancel),
         )?;
-        let backend = match storage.as_slice() {
-            b"files\n" | b"--show-ref-format\n" => Backend::Files,
-            b"reftable\n" => Backend::Reftable,
-            _ => return Err(GitError::InvalidOutput("reference storage format")),
-        };
-        if refs.status.success() && !refs.stderr.is_empty() {
-            return Err(GitError::InvalidOutput("reference enumeration warning"));
+        if refs_output.status.success() && !refs_output.stderr.is_empty() {
+            return Err(GitError::InvalidOutput("graph reference diagnostics"));
         }
-        let refs = refs.checked()?;
-        let text = std::str::from_utf8(&refs).map_err(|_| GitError::InvalidOutput("ref tips"))?;
-        let mut tips = BTreeMap::new();
-        for row in text.lines() {
-            let fields: Vec<_> = row.split('\0').collect();
-            let [name, id, kind, peeled, peeled_kind] = fields.as_slice() else {
-                return Err(GitError::InvalidOutput("ref tip"));
+        let raw = refs_output.checked()?;
+        let mut refs = Vec::new();
+        for line in byte_lines(&raw)? {
+            let fields: Vec<_> = line.split(|byte| *byte == 0).collect();
+            let [name, object, kind, peeled, peeled_kind] = fields.as_slice() else {
+                return Err(GitError::InvalidOutput("graph reference"));
             };
-            if name.starts_with("refs/replace/") {
-                continue;
-            }
-            // A nested annotated tag needs recursive peeling. Pin the tag object itself.
-            let object = parse_id(id)?;
+            let object = parse_id(object)?;
             let commit = match (*kind, *peeled_kind) {
-                ("commit", _) => object.clone(),
-                ("tag", "commit") => parse_id(peeled)?,
-                ("tag", "tag") => {
-                    let spec = format!("{}^{{}}", object.as_str());
-                    let raw = self
-                        .checked(cwd, &["cat-file", "-t", &spec], cancel)
+                (b"commit", _) => Some(object.clone()),
+                (b"tag", b"commit") => Some(parse_id(peeled)?),
+                (b"tag", b"tag") => {
+                    let revision = format!("{}^{{}}", object.as_str());
+                    let id = self
+                        .checked(
+                            cwd,
+                            &["rev-parse", "--verify", "--end-of-options", &revision],
+                            cancel,
+                        )
                         .await?;
-                    if raw != b"commit\n" {
-                        continue;
-                    }
-                    let raw = self
-                        .checked(cwd, &["rev-parse", "--verify", &spec], cancel)
+                    let id = parse_id(
+                        id.strip_suffix(b"\n")
+                            .ok_or(GitError::InvalidOutput("peeled graph tag"))?,
+                    )?;
+                    let kind = self
+                        .checked(cwd, &["cat-file", "-t", id.as_str()], cancel)
                         .await?;
-                    parse_id(&snapshot::text_line(&raw, "peeled ref")?)?
+                    (kind == b"commit\n").then_some(id)
                 }
-                _ => continue,
+                _ => None,
             };
-            tips.insert((*name).to_owned(), RefTip { object, commit });
+            refs.push(RefTip {
+                name: name.to_vec(),
+                object,
+                commit,
+            });
         }
-        let shallow = match std::fs::read_to_string(snapshot::path_line(&shallow_path)?) {
-            Ok(text) => text.lines().map(parse_id).collect::<Result<_, _>>()?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
-            Err(error) => return Err(ProcessError::Io(error).into()),
+        refs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let head = match symbolic.status.code() {
+            Some(0) => {
+                let reference = snapshot::text_line(&symbolic.stdout, "graph HEAD")?;
+                let name = reference
+                    .strip_prefix("refs/heads/")
+                    .ok_or(GitError::InvalidOutput("graph HEAD branch"))?
+                    .to_owned();
+                match refs.iter().find(|tip| tip.name == reference.as_bytes()) {
+                    Some(tip) => Head::Branch {
+                        name,
+                        commit: tip
+                            .commit
+                            .clone()
+                            .ok_or(GitError::InvalidOutput("graph HEAD commit"))?,
+                    },
+                    None => Head::Unborn { name },
+                }
+            }
+            Some(1) => {
+                let head = self
+                    .checked(cwd, &["rev-parse", "--verify", "HEAD"], cancel)
+                    .await?;
+                let id = snapshot::text_line(&head, "detached graph HEAD")?;
+                Head::Detached {
+                    commit: parse_id(id.as_bytes())?,
+                }
+            }
+            _ => return Err(symbolic.into_failure().into()),
         };
-        Ok((
-            HistorySource {
-                location: location.clone(),
-                head,
-                tips,
-                shallow,
-                replacements: ReplacementPolicy::Ignore,
-            },
-            backend,
-        ))
+        Ok(PinnedHistory {
+            location: location.clone(),
+            head,
+            refs,
+            shallow,
+        })
     }
 
-    async fn read_reftable(
+    async fn graph_cli_walk(
         &self,
         location: &RepositoryLocation,
         walk: Walk,
         cancel: &CancellationToken,
-    ) -> Result<Walk, GitError> {
-        let (status, walk, stderr) = process::run_with(
+    ) -> Result<Vec<Commit>, GitError> {
+        let (status, commits, stderr) = process::run_with(
             &self.executable,
             location.command_directory(),
             &[OsStr::new("cat-file"), OsStr::new("--batch")],
-            &[],
+            true,
             self.timeout,
             cancel,
             async move |stdin, stdout| {
                 let mut stdin = stdin.ok_or(GitError::InvalidOutput("batch input pipe"))?;
                 let mut stdout = BufReader::new(stdout);
                 let mut walk = walk;
-                let mut header = String::new();
+                let mut header = Vec::new();
                 let mut raw = Vec::new();
                 while let Some(id) = walk.pending.pop() {
-                    let oid = id.as_str();
-                    stdin
-                        .write_all(oid.as_bytes())
-                        .await
-                        .map_err(ProcessError::Io)?;
+                    let oid = id.as_str().as_bytes();
+                    stdin.write_all(oid).await.map_err(ProcessError::Io)?;
                     stdin.write_all(b"\n").await.map_err(ProcessError::Io)?;
                     header.clear();
                     (&mut stdout)
                         .take(128)
-                        .read_line(&mut header)
+                        .read_until(b'\n', &mut header)
                         .await
                         .map_err(ProcessError::Io)?;
-                    let fields: Vec<_> = header
-                        .strip_suffix('\n')
-                        .ok_or(GitError::InvalidOutput("batch response header"))?
-                        .split(' ')
-                        .collect();
-                    match fields.as_slice() {
-                        [name, "missing"] if *name == oid => walk.record_missing(id)?,
-                        [name, "commit", size] if *name == oid => {
-                            let size: usize = size
-                                .parse()
-                                .map_err(|_| GitError::InvalidOutput("batch object size"))?;
+                    let header = header
+                        .strip_suffix(b"\n")
+                        .ok_or(GitError::InvalidOutput("graph batch header"))?;
+                    let fields: Vec<_> = header.split(|byte| *byte == b' ').collect();
+                    let commit = match fields.as_slice() {
+                        [actual, b"missing"] if *actual == oid => None,
+                        [actual, b"commit", size] if *actual == oid => {
+                            let size = std::str::from_utf8(size)
+                                .ok()
+                                .and_then(|size| size.parse::<usize>().ok())
+                                .ok_or(GitError::InvalidOutput("graph commit size"))?;
                             if size > MAX_COMMIT_BYTES {
                                 return Err(ProcessError::OutputLimit.into());
                             }
@@ -213,14 +214,15 @@ impl Git {
                                 .await
                                 .map_err(ProcessError::Io)?;
                             if stdout.read_u8().await.map_err(ProcessError::Io)? != b'\n' {
-                                return Err(GitError::InvalidOutput("batch object terminator"));
+                                return Err(GitError::InvalidOutput("graph commit terminator"));
                             }
-                            walk.record(decode(id, &raw)?);
+                            Some(decode(&id, &raw, gix_id(&id)?.kind())?)
                         }
-                        _ => return Err(GitError::InvalidOutput("batch commit response")),
-                    }
+                        _ => return Err(GitError::InvalidOutput("graph batch object")),
+                    };
+                    walk.record(id, commit)?;
                 }
-                Ok::<_, GitError>(walk)
+                Ok::<_, GitError>(walk.commits)
             },
         )
         .await?;
@@ -234,124 +236,166 @@ impl Git {
             .into());
         }
         if !stderr.is_empty() {
-            return Err(GitError::InvalidOutput("batch object warning"));
+            return Err(GitError::InvalidOutput("graph batch diagnostics"));
         }
-        Ok(walk)
+        Ok(commits)
     }
 }
 
 struct Walk {
     pending: Vec<ObjectId>,
-    seen: HashSet<ObjectId>,
-    roots: BTreeSet<ObjectId>,
-    shallow: BTreeSet<ObjectId>,
-    missing: BTreeSet<ObjectId>,
+    visited: HashSet<ObjectId>,
+    tips: HashSet<ObjectId>,
+    shallow: HashSet<ObjectId>,
     commits: Vec<Commit>,
+    parent_links: usize,
 }
 
 impl Walk {
-    fn new(source: &HistorySource) -> Self {
-        let mut roots: BTreeSet<_> = source.tips.values().map(|tip| tip.commit.clone()).collect();
-        if let Head::Branch { commit, .. } | Head::Detached { commit } = &source.head {
-            roots.insert(commit.clone());
+    fn new(pins: &PinnedHistory) -> Self {
+        let mut tips: HashSet<_> = pins
+            .refs
+            .iter()
+            .filter_map(|tip| tip.commit.clone())
+            .collect();
+        if let Head::Branch { commit, .. } | Head::Detached { commit } = &pins.head {
+            tips.insert(commit.clone());
         }
+        let mut pending: Vec<_> = tips.iter().cloned().collect();
+        pending.sort_unstable();
         Self {
-            pending: roots.iter().rev().cloned().collect(),
-            seen: roots.iter().cloned().collect(),
-            roots,
-            shallow: source.shallow.clone(),
-            missing: BTreeSet::new(),
+            pending,
+            visited: tips.clone(),
+            tips,
+            shallow: pins.shallow.iter().cloned().collect(),
             commits: Vec::new(),
+            parent_links: 0,
         }
     }
 
-    fn record(&mut self, commit: Commit) {
-        if !self.shallow.contains(&commit.id) {
-            for parent in commit.parents.iter().rev() {
-                if self.seen.insert(parent.clone()) {
+    fn record(&mut self, id: ObjectId, commit: Option<Commit>) -> Result<(), GitError> {
+        let Some(commit) = commit else {
+            if self.tips.contains(&id) {
+                return Err(GitError::IncompleteHistory("a pinned graph tip is missing"));
+            }
+            return Ok(());
+        };
+        self.parent_links += commit.parents.len();
+        if self.parent_links > MAX_PARENT_LINKS {
+            return Err(ProcessError::OutputLimit.into());
+        }
+        if !self.shallow.contains(&id) {
+            for parent in &commit.parents {
+                if self.visited.insert(parent.clone()) {
                     self.pending.push(parent.clone());
                 }
             }
         }
-        self.commits.push(commit);
-    }
-
-    fn record_missing(&mut self, id: ObjectId) -> Result<(), GitError> {
-        if self.roots.contains(&id) || self.shallow.contains(&id) {
-            return Err(GitError::IncompleteHistory(
-                "a pinned tip or shallow boundary is missing",
-            ));
+        if self.visited.len() > MAX_OBJECTS {
+            return Err(ProcessError::OutputLimit.into());
         }
-        self.missing.insert(id);
+        self.commits.push(commit);
         Ok(())
     }
 }
 
-fn read_files(
+fn read_gix(
     directory: &Path,
     mut walk: Walk,
     cancel: &CancellationToken,
-) -> Result<Walk, GitError> {
-    let options = gix::open::Options::default().config_overrides([
-        "core.useReplaceRefs=false",
-        "gitoxide.objects.allocLimit=32m",
-    ]);
-    let mut repo = gix::open_opts(directory, options).map_err(object_error)?;
-    repo.object_cache_size_if_unset(4 * 1024 * 1024);
+) -> Result<Vec<Commit>, GitError> {
+    let options = gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]);
+    let repo = gix::open_opts(directory, options).map_err(object_read)?;
     while let Some(id) = walk.pending.pop() {
         if cancel.is_cancelled() {
             return Err(ProcessError::Cancelled.into());
         }
         let oid = gix_id(&id)?;
-        match repo.try_find_object(oid).map_err(object_error)? {
-            Some(object) if object.kind == gix::object::Kind::Commit => {
-                walk.record(decode(id, &object.data)?);
-            }
-            Some(_) => return Err(GitError::InvalidOutput("graph commit object type")),
-            None => walk.record_missing(id)?,
-        }
+        let commit = repo
+            .try_find_object(oid)
+            .map_err(object_read)?
+            .map(|object| {
+                if object.kind != gix::objs::Kind::Commit {
+                    return Err(GitError::InvalidOutput("graph commit type"));
+                }
+                decode(&id, &object.data, oid.kind())
+            })
+            .transpose()?;
+        walk.record(id, commit)?;
     }
-    Ok(walk)
+    Ok(walk.commits)
 }
 
-fn decode(id: ObjectId, raw: &[u8]) -> Result<Commit, GitError> {
+fn shallow_boundary(path: &Path) -> Result<Vec<ObjectId>, GitError> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ProcessError::Io(error).into()),
+    };
+    let mut raw = Vec::new();
+    file.take((MAX_COMMIT_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(ProcessError::Io)?;
     if raw.len() > MAX_COMMIT_BYTES {
         return Err(ProcessError::OutputLimit.into());
     }
-    let raw = gix::objs::CommitRef::from_bytes(raw, gix_id(&id)?.kind()).map_err(object_error)?;
-    let time = raw
-        .committer()
-        .map_err(object_error)?
-        .time()
-        .map_err(object_error)?
-        .seconds;
-    let subject = raw
+    let mut boundary: Vec<_> = byte_lines(&raw)?.map(parse_id).collect::<Result<_, _>>()?;
+    boundary.sort_unstable();
+    boundary.dedup();
+    Ok(boundary)
+}
+
+fn byte_lines(raw: &[u8]) -> Result<impl Iterator<Item = &[u8]>, GitError> {
+    if !raw.is_empty() && !raw.ends_with(b"\n") {
+        return Err(GitError::InvalidOutput("graph line terminator"));
+    }
+    Ok(raw
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| &line[..line.len() - 1]))
+}
+
+fn decode(id: &ObjectId, raw: &[u8], kind: gix::hash::Kind) -> Result<Commit, GitError> {
+    if raw.len() > MAX_COMMIT_BYTES {
+        return Err(ProcessError::OutputLimit.into());
+    }
+    let object = gix::objs::CommitRef::from_bytes(raw, kind).map_err(object_read)?;
+    let parents = object
+        .parents()
+        .map(|parent| parse_id(parent.to_string().as_bytes()))
+        .collect::<Result<_, _>>()?;
+    let time = object.time().map_err(object_read)?.seconds;
+    let first_line = object
         .message
-        .split(|byte| matches!(byte, b'\r' | b'\n'))
+        .split(|byte| *byte == b'\n')
         .next()
         .unwrap_or_default();
-    let subject =
-        String::from_utf8_lossy(&subject[..subject.len().min(MAX_SUBJECT_BYTES)]).into_owned();
-    let parents = raw
-        .parents()
-        .map(|id| parse_id(&id.to_string()))
-        .collect::<Result<_, _>>()?;
+    let author = object.author().map_err(object_read)?;
     Ok(Commit {
-        id,
-        time,
-        subject,
+        id: id.clone(),
         parents,
+        time,
+        subject: preview(first_line),
+        author: preview(author.name),
     })
 }
 
-fn parse_id(text: &str) -> Result<ObjectId, GitError> {
-    ObjectId::from_hex(text).ok_or(GitError::InvalidOutput("graph object ID"))
+fn preview(raw: &[u8]) -> String {
+    String::from_utf8_lossy(&raw[..raw.len().min(256)])
+        .trim_end()
+        .to_owned()
 }
 
 fn gix_id(id: &ObjectId) -> Result<gix::ObjectId, GitError> {
-    gix::ObjectId::from_hex(id.as_str().as_bytes()).map_err(object_error)
+    gix::ObjectId::from_hex(id.as_str().as_bytes()).map_err(object_read)
 }
 
-fn object_error(error: impl std::error::Error + Send + Sync + 'static) -> GitError {
+fn parse_id(bytes: &[u8]) -> Result<ObjectId, GitError> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(ObjectId::from_hex)
+        .ok_or(GitError::InvalidOutput("graph object ID"))
+}
+
+fn object_read(error: impl std::error::Error + Send + Sync + 'static) -> GitError {
     GitError::ObjectRead(Box::new(error))
 }

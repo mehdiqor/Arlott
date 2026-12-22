@@ -10,15 +10,13 @@ Accessible commit list ← selection by object ID ← React viewport + renderer
 
 ## History and layout
 
+See the [T34 implementation and benchmark notes](knowledge/pinned-graph-history.md) for the current Rust reader and viewport index.
+
 1. Capture the common repository ID, worktree HEAD, ref tips, filters, replace-ref policy and history boundary in a snapshot ID. Read supported objects through gitoxide. Use the same revisions when falling back to Git CLI.
 2. Walk children before parents. Break ties deterministically by commit time and object ID. Store all parent IDs, including octopus merges. Show shallow and missing parents explicitly. A filtered gap is distinct from a direct parent edge.
 3. Keep the first parent on the active lane where possible. Assign additional parents to existing pending lanes or free slots. Store a frontier containing pending parent IDs, lane order and color keys at page boundaries. Restore the frontier for jumps. Pages must match a single continuous traversal.
 4. Distinguish shared branch tips from lane identity. Place multiple labels on the same row. Never use color alone. Render the working tree as a separate status row.
 5. On fetch, ref movement or rewrite, rebuild the affected region. Reuse a suffix only after its full frontier and remaining topology match. Fall back to a fresh snapshot on ambiguity. Preserve the selected object and pixel offset if visible. Explain a removed selection.
-
-## Rust implementation
-
-T34 delivers the pinned history reader and immutable Rust layout. It uses commit time descending and object ID ascending to order ready rows, and returns boundary continuations for arbitrary page starts. Filtered parent links appear as explicit gaps. Rebuilds issue a new snapshot ID and allow a fresh lookup by object ID. See [fixtures, measurements and rebuild behavior](knowledge/snapshot-scoped-graph-layout.md). T35 owns the native viewport and renderer integration.
 
 ## Viewport protocol
 
@@ -33,6 +31,8 @@ T34 delivers the pinned history reader and immutable Rust layout. It uses commit
 Use bounded, cancellable [Tauri requests](https://v2.tauri.app/develop/calling-rust/). Drop responses from older snapshots and stale scroll requests. Virtualize text rows and overscan a small number of pages. Cap cached bytes per repository. Keep raw diffs and blobs out of graph payloads. Treat commit text as plain untrusted strings.
 
 ## Rendering and actions
+
+See [the desktop viewport implementation and tests](knowledge/window-scoped-graph-viewport.md) for the current read-only history, filters, comparison and renderer behavior.
 
 Start with Canvas 2D as the reference renderer. Share one geometry stream and hit-test index with WebGL. Use WebGL for dense views when measurements justify it. On [WebGL context loss](https://developer.mozilla.org/en-US/docs/Web/API/HTMLCanvasElement/webglcontextlost_event), switch to Canvas 2D, retaining scroll, selection and zoom. Recreate GPU resources from retained geometry. Keep an accessible DOM list with keyboard selection, parent navigation and screen-reader labels.
 

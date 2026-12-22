@@ -3,5 +3,5 @@
   "description": "Repository operations scoped to a native workspace window",
   "windows": ["main", "repo-*"],
   "local": true,
-  "permissions": ["allow-choose-repository", "allow-refresh-repository", "allow-new-workspace"]
+  "permissions": ["allow-choose-repository", "allow-refresh-repository", "allow-new-workspace", "allow-graph-open", "allow-graph-cancel", "allow-graph-window", "allow-graph-locate", "allow-graph-details"]
 }

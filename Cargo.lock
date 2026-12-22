@@ -163,16 +163,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arlott-graph"
-version = "0.1.0"
-dependencies = [
- "arlott-application",
- "arlott-git",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "arlott-manifests"
 version = "0.1.0"
 dependencies = [

@@ -1,13 +1,13 @@
 use command_group::{AsyncCommandGroup, AsyncGroupChild};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     io,
     path::Path,
     process::{ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{ChildStdin, ChildStdout, Command},
     time::sleep,
 };
@@ -73,7 +73,7 @@ pub(crate) async fn run(
     executable: &OsStr,
     directory: &Path,
     args: &[&OsStr],
-    overrides: &[(OsString, OsString)],
+    input: Option<&[u8]>,
     timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<Output, ProcessError> {
@@ -81,10 +81,19 @@ pub(crate) async fn run(
         executable,
         directory,
         args,
-        overrides,
+        input.is_some(),
         timeout,
         cancellation,
-        async |_, stdout| drain(stdout).await,
+        async |stdin, stdout| {
+            let (stdout, ()) = tokio::try_join!(drain(stdout), async {
+                if let Some(input) = input {
+                    let mut stdin = stdin.ok_or_else(|| io::Error::other("missing stdin pipe"))?;
+                    stdin.write_all(input).await?;
+                }
+                Ok(())
+            },)?;
+            Ok::<_, ProcessError>(stdout)
+        },
     )
     .await?;
     Ok(Output {
@@ -98,7 +107,7 @@ pub(crate) async fn run_with<T, E>(
     executable: &OsStr,
     directory: &Path,
     args: &[&OsStr],
-    overrides: &[(OsString, OsString)],
+    pipe_input: bool,
     timeout: Duration,
     cancellation: &CancellationToken,
     exchange: impl for<'a> AsyncFnOnce(Option<ChildStdin>, &'a mut ChildStdout) -> Result<T, E>,
@@ -114,7 +123,11 @@ where
     command
         .args(args)
         .current_dir(directory)
-        .stdin(Stdio::piped())
+        .stdin(if pipe_input {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (name, _) in std::env::vars_os() {
@@ -124,7 +137,6 @@ where
         }
     }
     command
-        .envs(overrides.iter().map(|(name, value)| (name, value)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
@@ -160,12 +172,12 @@ where
         () = cancellation.cancelled() => Err(ProcessError::Cancelled.into()),
         () = sleep(timeout) => Err(ProcessError::TimedOut.into()),
         output = async {
-            let (status, stdout, stderr) = tokio::try_join!(
+            let (status, value, stderr) = tokio::try_join!(
                 async { child.wait().await.map_err(|error| ProcessError::Io(error).into()) },
                 exchange(stdin, &mut stdout),
                 async { drain(&mut stderr).await.map_err(Into::into) },
             )?;
-            Ok((status, stdout, stderr))
+            Ok((status, value, stderr))
         } => output,
     };
 
@@ -210,7 +222,7 @@ mod tests {
             OsStr::new("/bin/sh"),
             cwd,
             &[OsStr::new("-c"), OsStr::new(script)],
-            &[],
+            None,
             timeout,
             cancel,
         )

@@ -221,3 +221,325 @@ async fn history_reads_the_same_raw_empty_and_nonempty_messages_with_reftable() 
         assert_eq!(range.commits[1].message, "fix: preserve ü\n".as_bytes());
     }
 }
+
+#[tokio::test]
+async fn graph_history_matches_git_parents_with_ref_formats_and_ignores_replacements() {
+    use arlott_application::graph::{EdgeKind, GraphIndex};
+
+    for options in [
+        &[][..],
+        &["--ref-format=reftable"][..],
+        &["--object-format=sha256"][..],
+    ] {
+        let fixture = Fixture::new(options);
+        let git = Git::default();
+        let cancel = CancellationToken::new();
+        let root = fixture.commit();
+        let tree = fixture.run(&["rev-parse", "HEAD^{tree}"]);
+        let mut parents = vec![root.clone()];
+        for index in 1..8 {
+            parents.push(fixture.run(&["commit-tree", &tree, "-m", &format!("parent {index}")]));
+        }
+        let mut args = vec!["commit-tree", &tree, "-m", "eight-parent merge"];
+        for parent in &parents {
+            args.extend(["-p", parent]);
+        }
+        let tip = fixture.run(&args);
+        fixture.run(&["update-ref", "refs/heads/main", &tip]);
+        let parent_line = fixture.run(&["rev-list", "--parents", "-1", &tip]);
+        fixture.run(&["branch", "alias", &tip]);
+        fixture.run(&["tag", "-a", "label", "-m", "fixture tag", &tip]);
+        fixture.run(&["replace", &tip, &root]);
+
+        let (pins, commits) = git
+            .graph_history(&fixture.repository, &cancel)
+            .await
+            .unwrap();
+        let index = GraphIndex::build(pins, commits, None, || false).unwrap();
+        let page = index.page(None, 50).unwrap();
+        assert_eq!(page.rows.len(), 9);
+        let row = &page.rows[0];
+        assert_eq!(row.commit.id.as_str(), tip);
+        let expected: Vec<_> = parent_line.split_whitespace().skip(1).collect();
+        assert_eq!(
+            row.commit
+                .parents
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(row.parents[0].kind, EdgeKind::Parent);
+        assert_eq!(row.labels.len(), 3);
+        assert!(!index.is_partial());
+
+        let git_dir = &index.pins().location.git_dir;
+        std::fs::write(git_dir.join("shallow"), format!("{tip}\n")).unwrap();
+        let (pins, commits) = git
+            .graph_history(&fixture.repository, &cancel)
+            .await
+            .unwrap();
+        let shallow = GraphIndex::build(pins, commits, None, || false).unwrap();
+        let page = shallow.page(None, 50).unwrap();
+        assert!(shallow.is_partial());
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].parents[0].kind, EdgeKind::Shallow);
+        assert_eq!(page.rows[0].commit.parents[0].as_str(), root);
+        assert_eq!(
+            shallow
+                .page(Some(index.locate(&row.commit.id).unwrap()), 50)
+                .unwrap_err(),
+            arlott_application::graph::PageError::StaleCursor
+        );
+    }
+}
+
+#[tokio::test]
+async fn graph_history_keeps_missing_parent_and_rebuilds_after_ref_movement() {
+    use arlott_application::graph::{EdgeKind, GraphIndex};
+
+    let fixture = Fixture::new(&[]);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let root = fixture.commit();
+    let tip = fixture.commit();
+    let sibling = fixture.temp.path().join("linked graph");
+    fixture.run(&[
+        "worktree",
+        "add",
+        "--detach",
+        sibling.to_str().unwrap(),
+        &root,
+    ]);
+    let (linked, _) = git.graph_history(&sibling, &cancel).await.unwrap();
+    assert!(matches!(linked.head, Head::Detached { commit } if commit.as_str() == root));
+
+    let (pins, commits) = git
+        .graph_history(&fixture.repository, &cancel)
+        .await
+        .unwrap();
+    let first = GraphIndex::build(pins, commits, None, || false).unwrap();
+    assert_eq!(linked.location.common_dir, first.pins().location.common_dir);
+    fixture.run(&["reset", "--hard", &root]);
+    let (pins, commits) = git
+        .graph_history(&fixture.repository, &cancel)
+        .await
+        .unwrap();
+    let moved = GraphIndex::build(pins, commits, None, || false).unwrap();
+    let tip_id = &first.page(None, 50).unwrap().rows[0].commit.id;
+    assert_eq!(
+        moved.locate(tip_id),
+        Err(arlott_application::graph::LocateError::OutsideHistory)
+    );
+    assert_eq!(
+        moved.page(None, 50).unwrap().rows[0].commit.id.as_str(),
+        root
+    );
+
+    fixture.run(&["reset", "--hard", &tip]);
+    let git_dir = &first.pins().location.git_dir;
+    std::fs::remove_file(git_dir.join("objects").join(&root[..2]).join(&root[2..])).unwrap();
+    let (pins, commits) = git
+        .graph_history(&fixture.repository, &cancel)
+        .await
+        .unwrap();
+    let missing = GraphIndex::build(pins, commits, None, || false).unwrap();
+    let page = missing.page(None, 50).unwrap();
+    assert!(missing.is_partial());
+    assert_eq!(page.rows[0].commit.parents[0].as_str(), root);
+    assert_eq!(page.rows[0].parents[0].kind, EdgeKind::Missing);
+
+    cancel.cancel();
+    assert!(matches!(
+        git.graph_history(&fixture.repository, &cancel).await,
+        Err(GitError::Process(ProcessError::Cancelled))
+    ));
+}
+
+#[tokio::test]
+async fn reftable_batch_preserves_a_missing_parent() {
+    use arlott_application::graph::{EdgeKind, GraphIndex};
+
+    let fixture = Fixture::new(&["--ref-format=reftable"]);
+    let root = fixture.commit();
+    let tip = fixture.commit();
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let location = git.discover(&fixture.repository, &cancel).await.unwrap();
+    std::fs::remove_file(
+        location
+            .common_dir
+            .join("objects")
+            .join(&root[..2])
+            .join(&root[2..]),
+    )
+    .unwrap();
+    let (pins, commits) = git
+        .graph_history(&fixture.repository, &cancel)
+        .await
+        .unwrap();
+    let index = GraphIndex::build(pins, commits, None, || false).unwrap();
+    let page = index.page(None, 50).unwrap();
+    assert!(index.is_partial());
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].commit.id.as_str(), tip);
+    assert_eq!(page.rows[0].commit.parents[0].as_str(), root);
+    assert_eq!(page.rows[0].parents[0].kind, EdgeKind::Missing);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancellation_interrupts_a_running_reftable_batch() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let fixture = Fixture::new(&["--ref-format=reftable"]);
+    fixture.commit();
+    let wrapper = fixture.temp.path().join("git-wrapper");
+    fs::write(
+        &wrapper,
+        concat!(
+            "#!/bin/sh\n",
+            "if [ \"$1\" = cat-file ] && [ \"$2\" = --batch ]; then\n",
+            "  touch batch-started\n  exec sleep 30\nfi\n",
+            "exec git \"$@\"\n",
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let git = Git::new(wrapper, Duration::from_secs(8));
+    let cancel = CancellationToken::new();
+    let marker = fixture.repository.join("batch-started");
+    let (result, observed) = tokio::join!(git.graph_history(&fixture.repository, &cancel), async {
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        cancel.cancel();
+        result
+    });
+    observed.expect("batch process started");
+    assert!(matches!(
+        result,
+        Err(GitError::Process(ProcessError::Cancelled))
+    ));
+}
+
+#[tokio::test]
+#[ignore = "run explicitly to measure local Git ingestion and the first page"]
+async fn packed_graph_first_page_cost() {
+    use arlott_application::graph::GraphIndex;
+    use std::{
+        io::{BufWriter, Write},
+        process::Stdio,
+        time::Instant,
+    };
+
+    let options = if std::env::var_os("ARLOTT_GRAPH_REFTABLE").is_some() {
+        &["--ref-format=reftable"][..]
+    } else {
+        &[]
+    };
+    let fixture = Fixture::new(options);
+    let count = std::env::var("ARLOTT_GRAPH_FIXTURE_ROWS").map_or(100_000, |value| {
+        value.parse::<usize>().expect("fixture row count")
+    });
+    let mut importer = Command::new("git")
+        .current_dir(&fixture.repository)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            fixture.temp.path().join("empty-global"),
+        )
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start fixture import");
+    {
+        let mut input = BufWriter::new(importer.stdin.take().expect("import input"));
+        for index in 1..=count {
+            let subject = format!("fixture commit {index}");
+            writeln!(input,
+                "commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 946684800 +0000\ndata {}\n{subject}\n",
+                subject.len(),
+            ).expect("write fixture commit");
+        }
+        input.flush().expect("flush fixture import");
+    }
+    assert!(importer.wait().expect("finish fixture import").success());
+
+    let git = Git::new("git", Duration::from_secs(120));
+    let cancel = CancellationToken::new();
+    for pass in ["first", "second"] {
+        let start = Instant::now();
+        let (pins, commits) = git
+            .graph_history(&fixture.repository, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(commits.len(), count);
+        let read = start.elapsed();
+        let layout_start = Instant::now();
+        let graph = GraphIndex::build(pins, commits, None, || false).unwrap();
+        let layout = layout_start.elapsed();
+        let page_start = Instant::now();
+        let page = graph.page(None, 100).unwrap();
+        let first_page = page_start.elapsed();
+        assert_eq!(page.rows.len(), count.min(100));
+        assert_eq!(
+            page.rows[0].commit.subject,
+            format!("fixture commit {count}")
+        );
+        println!(
+            "{pass} read {read:?}, layout {layout:?}, page {first_page:?}, total {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[tokio::test]
+async fn graph_queries_use_pinned_objects_and_literal_paths() {
+    let fixture = Fixture::new(&[]);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let root = fixture.commit();
+    std::fs::write(fixture.repository.join("selected.txt"), "fixture\n").unwrap();
+    fixture.run(&["add", "--", "selected.txt"]);
+    let tip = fixture.commit();
+    let (pins, commits) = git
+        .graph_history(&fixture.repository, &cancel)
+        .await
+        .unwrap();
+    assert!(
+        commits
+            .iter()
+            .all(|commit| commit.author == "Arlott Fixture")
+    );
+    let root_id = arlott_application::git::ObjectId::from_hex(&root).unwrap();
+    let tip_id = arlott_application::git::ObjectId::from_hex(&tip).unwrap();
+    fixture.run(&["reset", "--hard", &root]);
+    assert_eq!(
+        git.graph_path_matches(&pins, "selected.txt", None, &cancel)
+            .await
+            .unwrap(),
+        std::collections::HashSet::from([tip_id.clone()])
+    );
+    assert!(
+        git.graph_path_matches(&pins, "*.txt", Some(&tip_id), &cancel)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        git.graph_changed_paths(&pins, Some(&root_id), &tip_id, &cancel)
+            .await
+            .unwrap(),
+        vec![b"selected.txt".to_vec()]
+    );
+    assert!(
+        git.graph_message(&pins, tip_id, &cancel)
+            .await
+            .unwrap()
+            .starts_with(b"fixture:")
+    );
+}
