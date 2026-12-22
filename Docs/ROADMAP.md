@@ -7,11 +7,11 @@
 | Measure | Current state |
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
-| Implementation | **11 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T33 · R18 verified. |
-| Next ready | T34 · Git graph indexing. |
+| Implementation | **12 / 41** tasks verified · **0 / 20** features accepted |
+| Active development | None. T34 verified (R13, R19). |
+| Next ready | T35 · Canvas and WebGL views. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. |
-| Latest update | T33 passed native macOS smoke with two disposable repositories, stale handle regression tests and the CLI dependency check. [Desktop evidence](knowledge/window-scoped-desktop-sessions.md). |
+| Latest update | T34 passed Git CLI parent parity, stable paging and ref-movement fixtures. A read and rebuild of the 100k fixture returned the first 100 rows in 321 ms on the repeat run. [Graph evidence](knowledge/snapshot-scoped-graph-layout.md). |
 
 ## Project preparation
 
@@ -50,22 +50,23 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 - [ ] R10 · Independent hook manager and task runner · T12, T13 · [ownership](knowledge/hook-ownership.md)
 - [ ] R11 · Trust grants, credentials and redaction · T09, T16, T38, T41 · [content-bound trust](knowledge/content-bound-trust.md)
 - [ ] R12 · CLI, TUI and automation contracts · T03, T29
-- [ ] R13 · Hybrid Git engine and snapshot correctness · T02, T34 · [snapshot and fallbacks](knowledge/git-snapshot-observation.md), [history pitfalls](knowledge/git-shallow-history.md)
+- [ ] R13 · Hybrid Git engine and snapshot correctness · T02, T34 · [snapshot and fallbacks](knowledge/git-snapshot-observation.md), [history pitfalls](knowledge/git-shallow-history.md), [graph snapshot](knowledge/snapshot-scoped-graph-layout.md)
 - [ ] R14 · Worktree creation, isolation and cleanup · T14
 - [ ] R15 · PR lifecycle, provider approvals and protected merges · T18–T24, T28
 - [ ] R16 · SQLite journal and remote handoff · T04, T10, T23
 - [ ] R17 · Rust workspace and dependency boundaries · T01, T30, T32
 - [ ] R18 · Tauri desktop, staging, conflicts and workflow designer · T33, T36, T37, T30 · [window scopes](knowledge/window-scoped-desktop-sessions.md)
-- [ ] R19 · Rust graph layout and Canvas/WebGL rendering · T34, T35, T37, T30
+- [ ] R19 · Rust graph layout and Canvas/WebGL rendering · T34, T35, T37, T30 · [graph layout](knowledge/snapshot-scoped-graph-layout.md)
 - [ ] R20 · Optional AI, model selection and consent · T38–T41, T30 · [routing](knowledge/ai-routing-privacy.md)
 
 ## Discoveries and scope changes
 
 - [ ] D01 · Distribution · Proposed. Cargo archives omit both repository license texts. Include both texts and complete publish metadata in every first-party package. Verify clean archive contents before qualifying T31. Depends on T04 and the staging package layout. [Evidence](knowledge/packaging-provider-preflight.md).
+- [ ] D02 · Graph viewport memory · Proposed. The 1M-commit fixture reached 695 MiB peak RSS during graph profiling. Set a backend snapshot memory budget and verify simultaneous windows and refreshes stay within it without silently truncating history. Depends on T34 and the T35 viewport lifecycle. [Measurements](knowledge/snapshot-scoped-graph-layout.md#consequences-and-verification).
 
 ## Parallel desktop track
 
-T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 is ready after T02. T33 and T34 converge at T35. T37 blocks T30 and T31. T32 remains the final review.
+T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 passed after T02. T35 can now use the Rust history reader and layout from the native shell. T37 blocks T30 and T31. T32 remains the final review.
 
 ## Optional AI track
 

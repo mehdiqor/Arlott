@@ -125,7 +125,11 @@ impl Git {
         }
     }
 
-    async fn cli_head(&self, cwd: &Path, cancel: &CancellationToken) -> Result<Head, GitError> {
+    pub(super) async fn cli_head(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Head, GitError> {
         let symbolic = self
             .command(cwd, &["symbolic-ref", "--quiet", "HEAD"], cancel)
             .await?;

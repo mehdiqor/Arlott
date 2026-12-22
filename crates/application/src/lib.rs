@@ -1,6 +1,7 @@
 //! Application handlers and ports shared by Arlott entry points.
 
 pub mod git;
+pub mod graph;
 pub mod history;
 pub mod inspection;
 pub mod monorepo;

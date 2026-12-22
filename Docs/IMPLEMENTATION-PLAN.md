@@ -120,8 +120,8 @@ Task IDs preserve the original milestones. Complete T37 before qualifying releas
 
 - [x] **T33 · Establish the Tauri shell and typed React bridge.** R18 · Requires T02, T03.
   - Native macOS smoke opened distinct repositories in two windows, refreshed and closed the second and verified the first retained its own branch. Run the desktop build and Rust tests in [the verification note](knowledge/window-scoped-desktop-sessions.md#consequences-and-verification). The Rust fixtures reject foreign, replaced and closed handles. Run `node scripts/check-architecture.mjs` to verify the CLI dependency graph.
-- [ ] **T34 · Implement Rust history indexing and layout.** R13 R19 · Requires T02.
-  - Pass all topology and page boundary fixtures in GIT-GRAPH. Measure memory and first-page cost.
+- [x] **T34 · Implement Rust history indexing and layout.** R13 R19 · Requires T02.
+  - `cargo test -p arlott-graph --locked` covers Git CLI parent parity, timestamp skew, octopus and criss-cross merges, partial history, pages of 1, 50 and 500, cancellation and rewritten refs. Profile packed 1k, 100k and 1M histories with the [reproduction and measurements](knowledge/snapshot-scoped-graph-layout.md#consequences-and-verification).
 - [ ] **T35 · Implement Canvas and WebGL views.** R19 · Requires T33, T34.
   - Test scrolling, filtering, comparison, accessibility and simulated context loss without losing the selected revision.
 - [ ] **T36 · Build the full Git client workflows.** R18 · Requires T15, T35.

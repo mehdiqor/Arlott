@@ -1,5 +1,6 @@
 //! Read-only repository inspection and guarded Git mutations.
 
+mod graph;
 mod history;
 mod process;
 mod release;
@@ -24,7 +25,7 @@ pub enum GitError {
     Process(#[from] ProcessError),
     #[error("invalid or unsupported Git output for {0}")]
     InvalidOutput(&'static str),
-    #[error("gitoxide could not read HEAD or its pinned commit")]
+    #[error("could not read a pinned Git object")]
     ObjectRead(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("repository state changed during the operation")]
     Changed,

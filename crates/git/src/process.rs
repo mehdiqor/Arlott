@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
+    process::{ChildStdin, ChildStdout, Command},
     time::sleep,
 };
 use tokio_util::sync::CancellationToken;
@@ -77,15 +77,44 @@ pub(crate) async fn run(
     timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<Output, ProcessError> {
+    let (status, stdout, stderr) = run_with(
+        executable,
+        directory,
+        args,
+        overrides,
+        timeout,
+        cancellation,
+        async |_, stdout| drain(stdout).await,
+    )
+    .await?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+pub(crate) async fn run_with<T, E>(
+    executable: &OsStr,
+    directory: &Path,
+    args: &[&OsStr],
+    overrides: &[(OsString, OsString)],
+    timeout: Duration,
+    cancellation: &CancellationToken,
+    exchange: impl for<'a> AsyncFnOnce(Option<ChildStdin>, &'a mut ChildStdout) -> Result<T, E>,
+) -> Result<(ExitStatus, T, Vec<u8>), E>
+where
+    E: From<ProcessError>,
+{
     if cancellation.is_cancelled() {
-        return Err(ProcessError::Cancelled);
+        return Err(ProcessError::Cancelled.into());
     }
 
     let mut command = Command::new(executable);
     command
         .args(args)
         .current_dir(directory)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (name, _) in std::env::vars_os() {
@@ -113,29 +142,30 @@ pub(crate) async fn run(
     let child = running
         .0
         .as_mut()
-        .ok_or(io::Error::other("missing child process"))?;
+        .ok_or_else(|| ProcessError::Io(io::Error::other("missing child process")))?;
+    let stdin = child.inner().stdin.take();
     let mut stdout = child
         .inner()
         .stdout
         .take()
-        .ok_or(io::Error::other("missing stdout pipe"))?;
+        .ok_or_else(|| ProcessError::Io(io::Error::other("missing stdout pipe")))?;
     let mut stderr = child
         .inner()
         .stderr
         .take()
-        .ok_or(io::Error::other("missing stderr pipe"))?;
+        .ok_or_else(|| ProcessError::Io(io::Error::other("missing stderr pipe")))?;
 
     let result = tokio::select! {
         biased;
-        () = cancellation.cancelled() => Err(ProcessError::Cancelled),
-        () = sleep(timeout) => Err(ProcessError::TimedOut),
+        () = cancellation.cancelled() => Err(ProcessError::Cancelled.into()),
+        () = sleep(timeout) => Err(ProcessError::TimedOut.into()),
         output = async {
             let (status, stdout, stderr) = tokio::try_join!(
-                async { child.wait().await.map_err(ProcessError::Io) },
-                drain(&mut stdout),
-                drain(&mut stderr),
+                async { child.wait().await.map_err(|error| ProcessError::Io(error).into()) },
+                exchange(stdin, &mut stdout),
+                async { drain(&mut stderr).await.map_err(Into::into) },
             )?;
-            Ok(Output { status, stdout, stderr })
+            Ok((status, stdout, stderr))
         } => output,
     };
 
@@ -146,9 +176,9 @@ pub(crate) async fn run(
                 if error.kind() == io::ErrorKind::InvalidInput
                     || error.kind() == io::ErrorKind::NotFound
                     || (cfg!(unix) && error.raw_os_error() == Some(3)) => {}
-            Err(error) => return Err(ProcessError::Io(error)),
+            Err(error) => return Err(ProcessError::Io(error).into()),
         }
-        child.wait().await?;
+        child.wait().await.map_err(ProcessError::Io)?;
     }
     running.0.take();
     result

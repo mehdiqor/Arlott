@@ -16,6 +16,10 @@ Accessible commit list ← selection by object ID ← React viewport + renderer
 4. Distinguish shared branch tips from lane identity. Place multiple labels on the same row. Never use color alone. Render the working tree as a separate status row.
 5. On fetch, ref movement or rewrite, rebuild the affected region. Reuse a suffix only after its full frontier and remaining topology match. Fall back to a fresh snapshot on ambiguity. Preserve the selected object and pixel offset if visible. Explain a removed selection.
 
+## Rust implementation
+
+T34 delivers the pinned history reader and immutable Rust layout. It uses commit time descending and object ID ascending to order ready rows, and returns boundary continuations for arbitrary page starts. Filtered parent links appear as explicit gaps. Rebuilds issue a new snapshot ID and allow a fresh lookup by object ID. See [fixtures, measurements and rebuild behavior](knowledge/snapshot-scoped-graph-layout.md). T35 owns the native viewport and renderer integration.
+
 ## Viewport protocol
 
 | Request | Required output |
