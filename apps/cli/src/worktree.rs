@@ -30,6 +30,9 @@ enum Action {
         /// New branch to create in the linked checkout.
         #[arg(long)]
         branch: String,
+        /// Minimum free bytes required on the destination filesystem.
+        #[arg(long, value_name = "BYTES", default_value_t = arlott_git::DEFAULT_MINIMUM_FREE_BYTES)]
+        minimum_free_bytes: u64,
         /// Create the worktree after reviewing the preview.
         #[arg(long)]
         confirm: bool,
@@ -103,6 +106,7 @@ async fn execute(
             root,
             path,
             branch,
+            minimum_free_bytes,
             confirm,
         } => {
             let snapshot = git
@@ -110,7 +114,14 @@ async fn execute(
                 .await
                 .map_err(commit::git_diagnostic)?;
             let preview = git
-                .preview_worktree_open(&snapshot, &root, &path, &branch, cancel)
+                .preview_worktree_open_with_minimum(
+                    &snapshot,
+                    &root,
+                    &path,
+                    &branch,
+                    minimum_free_bytes,
+                    cancel,
+                )
                 .await
                 .map_err(Diagnostic::worktree)?;
             if !confirm {
@@ -120,6 +131,7 @@ async fn execute(
                     "path": preview.path.to_string_lossy(),
                     "branch": preview.branch,
                     "head": preview.head.as_str(),
+                    "space": space_data(preview.space),
                 });
                 return Ok(Report::Worktree {
                     command,
@@ -128,7 +140,14 @@ async fn execute(
                 });
             }
             let opened = git
-                .open_worktree(&snapshot, &root, &path, &branch, cancel)
+                .open_worktree_with_minimum(
+                    &snapshot,
+                    &root,
+                    &path,
+                    &branch,
+                    minimum_free_bytes,
+                    cancel,
+                )
                 .await
                 .map_err(Diagnostic::worktree)?;
             let data = json!({
@@ -137,6 +156,7 @@ async fn execute(
                 "path": opened.path.to_string_lossy(),
                 "branch": opened.branch,
                 "head": opened.head.as_str(),
+                "space": space_data(opened.space),
                 "worktrees": worktrees_data(&opened.snapshot.worktrees),
             });
             Ok(Report::Worktree {
@@ -234,6 +254,13 @@ async fn execute(
             })
         }
     }
+}
+
+fn space_data(space: arlott_git::WorktreeSpace) -> Value {
+    json!({
+        "availableBytes": space.available_bytes,
+        "requiredBytes": space.required_bytes,
+    })
 }
 
 fn worktrees_data(worktrees: &[Worktree]) -> Vec<Value> {

@@ -159,6 +159,7 @@ dependencies = [
  "arlott-application",
  "command-group",
  "gix",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",

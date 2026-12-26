@@ -1,5 +1,6 @@
 use arlott_git::{
-    CancellationToken, Git, GitError, WorktreeBlocker, WorktreeCleanup, WorktreeError,
+    CancellationToken, DEFAULT_MINIMUM_FREE_BYTES, Git, GitError, WorktreeBlocker, WorktreeCleanup,
+    WorktreeError,
 };
 use std::{
     fs,
@@ -96,6 +97,8 @@ async fn opens_a_hotfix_worktree_while_a_dirty_feature_checkout_is_preserved() {
     assert_eq!(preview.path, feature_path);
     assert_eq!(preview.branch, "feature/demo");
     assert_eq!(preview.head.as_str(), base);
+    assert_eq!(preview.space.required_bytes, DEFAULT_MINIMUM_FREE_BYTES);
+    assert!(preview.space.available_bytes >= preview.space.required_bytes);
     assert!(!feature_path.exists());
     assert_eq!(
         git.inspect(&fixture.repository, &cancel)
@@ -110,6 +113,8 @@ async fn opens_a_hotfix_worktree_while_a_dirty_feature_checkout_is_preserved() {
     assert_eq!(feature.path, feature_path);
     assert_eq!(feature.branch, "feature/demo");
     assert_eq!(feature.head.as_str(), base);
+    assert_eq!(feature.space.required_bytes, preview.space.required_bytes);
+    assert!(feature.space.available_bytes > 0);
     assert_eq!(feature.snapshot.worktrees.len(), 2);
     assert_eq!(
         fs::read_to_string(feature_path.join("base.txt")).expect("feature file"),
@@ -324,12 +329,55 @@ async fn rejects_unsafe_worktree_paths_and_stale_snapshots_before_mutation() {
         assert!(!outside_target.join("escape").exists());
     }
 
+    let low_space_path = root.join("nested").join("low-space");
+    match git
+        .preview_worktree_open_with_minimum(
+            &snapshot,
+            &root,
+            &low_space_path,
+            "feature/low-space",
+            u64::MAX,
+            &cancel,
+        )
+        .await
+    {
+        Err(WorktreeError::InsufficientSpace {
+            available,
+            required,
+        }) => {
+            assert!(available < required);
+            assert_eq!(required, u64::MAX);
+        }
+        other => panic!("expected an insufficient-space diagnostic, got {other:?}"),
+    }
+    assert!(matches!(
+        git.open_worktree_with_minimum(
+            &snapshot,
+            &root,
+            &low_space_path,
+            "feature/low-space",
+            u64::MAX,
+            &cancel,
+        )
+        .await,
+        Err(WorktreeError::InsufficientSpace { .. })
+    ));
+    assert!(!low_space_path.exists());
+    assert!(!root.join("nested").exists());
+    assert_eq!(
+        git.inspect(&fixture.repository, &cancel)
+            .await
+            .expect("unchanged after space rejection"),
+        snapshot
+    );
+    assert_eq!(fixture.run(&["branch", "--list", "feature/low-space"]), "");
     let nested = root.join("nested").join("feature");
     let opened = git
         .open_worktree(&snapshot, &root, &nested, "feature/nested", &cancel)
         .await
         .expect("open nested worktree");
     assert_eq!(opened.head.as_str(), base);
+    assert_eq!(opened.space.required_bytes, DEFAULT_MINIMUM_FREE_BYTES);
     assert!(nested.is_dir());
 
     let advance = fixture.run(&["commit", "--allow-empty", "-m", "fixture: advance"]);
@@ -352,6 +400,72 @@ async fn rejects_unsafe_worktree_paths_and_stale_snapshots_before_mutation() {
         .expect("preview drift after main advance");
     assert!(preview.is_removable());
     assert_eq!(preview.observed_head, Some(opened.head.clone()));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn rejects_windows_junctions_as_the_managed_root_or_a_destination_component() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    let root = fixture.root("worktrees");
+    let target = root.join("real");
+    fs::create_dir(&target).expect("junction target");
+    let junction = root.join("linked");
+    let output = Command::new("cmd.exe")
+        .current_dir(&root)
+        .args(["/D", "/C", "mklink", "/J", "linked", "real"])
+        .output()
+        .expect("create a directory junction");
+    assert!(
+        output.status.success(),
+        "mklink failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::canonicalize(&junction).expect("resolve junction"),
+        fs::canonicalize(&target).expect("resolve target")
+    );
+
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let snapshot = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect");
+    let destination = junction.join("nested").join("checkout");
+    for managed_root in [&root, &junction] {
+        assert!(matches!(
+            git.preview_worktree_open(
+                &snapshot,
+                managed_root,
+                &destination,
+                "feature/junction",
+                &cancel,
+            )
+            .await,
+            Err(WorktreeError::UnsafePath(_))
+        ));
+        assert!(matches!(
+            git.open_worktree(
+                &snapshot,
+                managed_root,
+                &destination,
+                "feature/junction",
+                &cancel,
+            )
+            .await,
+            Err(WorktreeError::UnsafePath(_))
+        ));
+    }
+    assert!(!target.join("nested").exists());
+    assert_eq!(fixture.run(&["branch", "--list", "feature/junction"]), "");
+    assert_eq!(
+        git.inspect(&fixture.repository, &cancel)
+            .await
+            .expect("unchanged after junction rejection"),
+        snapshot
+    );
 }
 
 #[tokio::test]

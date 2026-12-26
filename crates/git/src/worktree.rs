@@ -8,11 +8,21 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Minimum free bytes required by the default linked-worktree guard.
+pub const DEFAULT_MINIMUM_FREE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorktreeSpace {
+    pub available_bytes: u64,
+    pub required_bytes: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorktreeOpenPreview {
     pub path: PathBuf,
     pub branch: String,
     pub head: ObjectId,
+    pub space: WorktreeSpace,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,7 +30,13 @@ pub struct OpenedWorktree {
     pub path: PathBuf,
     pub branch: String,
     pub head: ObjectId,
+    pub space: WorktreeSpace,
     pub snapshot: RepositorySnapshot,
+}
+
+struct ValidatedWorktreeOpen {
+    head: ObjectId,
+    space: WorktreeSpace,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -78,6 +94,10 @@ pub enum WorktreeError {
     MissingDirectory,
     #[error("worktree directory does not match the registered checkout")]
     Replaced,
+    #[error(
+        "worktree destination has {available} bytes available; at least {required} bytes are required"
+    )]
+    InsufficientSpace { available: u64, required: u64 },
     #[error("worktree filesystem check failed: {0}")]
     Io(#[from] io::Error),
     #[error("worktree removal left the directory behind")]
@@ -94,13 +114,42 @@ impl Git {
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<WorktreeOpenPreview, WorktreeError> {
-        let head = self
-            .validate_worktree_open(expected, root, destination, branch, cancel)
+        self.preview_worktree_open_with_minimum(
+            expected,
+            root,
+            destination,
+            branch,
+            DEFAULT_MINIMUM_FREE_BYTES,
+            cancel,
+        )
+        .await
+    }
+
+    /// Validate a linked worktree creation against an explicit free-space floor.
+    pub async fn preview_worktree_open_with_minimum(
+        &self,
+        expected: &RepositorySnapshot,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        minimum_free_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<WorktreeOpenPreview, WorktreeError> {
+        let validated = self
+            .validate_worktree_open(
+                expected,
+                root,
+                destination,
+                branch,
+                minimum_free_bytes,
+                cancel,
+            )
             .await?;
         Ok(WorktreeOpenPreview {
             path: destination.to_path_buf(),
             branch: branch.to_owned(),
-            head,
+            head: validated.head,
+            space: validated.space,
         })
     }
 
@@ -108,7 +157,8 @@ impl Git {
     ///
     /// The expected snapshot is re-inspected before mutation. Existing dirty
     /// sibling checkouts are never modified; the destination is validated for
-    /// containment, symlinks and case collisions before Git creates anything.
+    /// containment, symlinks, case collisions and available space before Git
+    /// creates anything.
     pub async fn open_worktree(
         &self,
         expected: &RepositorySnapshot,
@@ -117,14 +167,42 @@ impl Git {
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<OpenedWorktree, WorktreeError> {
-        let head = self
-            .validate_worktree_open(expected, root, destination, branch, cancel)
+        self.open_worktree_with_minimum(
+            expected,
+            root,
+            destination,
+            branch,
+            DEFAULT_MINIMUM_FREE_BYTES,
+            cancel,
+        )
+        .await
+    }
+
+    /// Create a linked worktree after validating an explicit free-space floor.
+    pub async fn open_worktree_with_minimum(
+        &self,
+        expected: &RepositorySnapshot,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        minimum_free_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<OpenedWorktree, WorktreeError> {
+        let validated = self
+            .validate_worktree_open(
+                expected,
+                root,
+                destination,
+                branch,
+                minimum_free_bytes,
+                cancel,
+            )
             .await?;
         let cwd = expected.location.command_directory();
         let parent = destination.parent().ok_or(WorktreeError::PathNotAbsolute)?;
         let created = create_missing_dirs(parent)?;
         let result = self
-            .worktree_add(cwd, destination, branch, head.as_str(), cancel)
+            .worktree_add(cwd, destination, branch, validated.head.as_str(), cancel)
             .await;
         if let Err(error) = result {
             let _ = fs::remove_dir(destination);
@@ -137,14 +215,15 @@ impl Git {
             Head::Branch {
                 name,
                 commit: observed,
-            } if name == branch && observed == &head => {}
+            } if name == branch && observed == &validated.head => {}
             _ => return Err(GitError::InvalidOutput("opened worktree branch").into()),
         }
         let snapshot = self.inspect(cwd, cancel).await?;
         Ok(OpenedWorktree {
             path: destination.to_path_buf(),
             branch: branch.to_owned(),
-            head,
+            head: validated.head,
+            space: validated.space,
             snapshot,
         })
     }
@@ -155,8 +234,9 @@ impl Git {
         root: &Path,
         destination: &Path,
         branch: &str,
+        minimum_free_bytes: u64,
         cancel: &CancellationToken,
-    ) -> Result<ObjectId, WorktreeError> {
+    ) -> Result<ValidatedWorktreeOpen, WorktreeError> {
         let cwd = expected.location.command_directory();
         validate_destination(root, destination)?;
         let validated = self
@@ -189,7 +269,11 @@ impl Git {
         if self.inspect(cwd, cancel).await? != *expected {
             return Err(GitError::Changed.into());
         }
-        Ok(commit)
+        let space = check_worktree_space(destination, minimum_free_bytes)?;
+        Ok(ValidatedWorktreeOpen {
+            head: commit,
+            space,
+        })
     }
 
     /// Inspect whether a registered checkout may be removed without forcing it.
@@ -384,6 +468,102 @@ fn disabled_hooks() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
+fn check_worktree_space(
+    destination: &Path,
+    required_bytes: u64,
+) -> Result<WorktreeSpace, WorktreeError> {
+    let ancestor = existing_directory(destination)?;
+    let available_bytes = available_bytes(&ancestor)?;
+    if available_bytes < required_bytes {
+        return Err(WorktreeError::InsufficientSpace {
+            available: available_bytes,
+            required: required_bytes,
+        });
+    }
+    Ok(WorktreeSpace {
+        available_bytes,
+        required_bytes,
+    })
+}
+
+fn existing_directory(path: &Path) -> Result<PathBuf, WorktreeError> {
+    let mut current = path.to_path_buf();
+    loop {
+        match fs::metadata(&current) {
+            Ok(metadata) if metadata.is_dir() => return Ok(current),
+            Ok(_) => {
+                return Err(WorktreeError::UnsafePath(
+                    "path component is not a directory",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                current = current
+                    .parent()
+                    .ok_or(WorktreeError::PathNotAbsolute)?
+                    .to_path_buf();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn available_bytes(path: &Path) -> Result<u64, WorktreeError> {
+    let stats = rustix::fs::statvfs(path).map_err(io::Error::from)?;
+    let unit = if stats.f_frsize == 0 {
+        stats.f_bsize
+    } else {
+        stats.f_frsize
+    };
+    Ok(stats.f_bavail.saturating_mul(unit))
+}
+
+#[cfg(windows)]
+fn available_bytes(path: &Path) -> Result<u64, WorktreeError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory_name: *const u16,
+            free_bytes_available: *mut u64,
+            total_bytes: *mut u64,
+            total_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available = 0u64;
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the available
+    // output pointer is valid and the unused total pointers may be null.
+    let success = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if success == 0 {
+        Err(io::Error::last_os_error().into())
+    } else {
+        Ok(available)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn available_bytes(_path: &Path) -> Result<u64, WorktreeError> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "disk availability probing is unsupported on this platform",
+    )
+    .into())
+}
+
 fn blocker_error(blocker: WorktreeBlocker) -> WorktreeError {
     match blocker {
         WorktreeBlocker::NotRegistered => WorktreeError::NotRegistered,
@@ -418,8 +598,10 @@ fn validate_destination(root: &Path, destination: &Path) -> Result<(), WorktreeE
         }
     }
     let root_metadata = fs::symlink_metadata(root)?;
-    if root_metadata.file_type().is_symlink() {
-        return Err(WorktreeError::UnsafePath("managed root is a symlink"));
+    if is_link_or_reparse_point(&root_metadata) {
+        return Err(WorktreeError::UnsafePath(
+            "managed root is a symlink or reparse point",
+        ));
     }
     if !root_metadata.is_dir() {
         return Err(WorktreeError::UnsafePath("managed root is not a directory"));
@@ -433,8 +615,10 @@ fn validate_destination(root: &Path, destination: &Path) -> Result<(), WorktreeE
                 if index + 1 == components.len() {
                     return Err(WorktreeError::PathOccupied);
                 }
-                if metadata.file_type().is_symlink() {
-                    return Err(WorktreeError::UnsafePath("symlink component"));
+                if is_link_or_reparse_point(&metadata) {
+                    return Err(WorktreeError::UnsafePath(
+                        "symlink or reparse-point component",
+                    ));
                 }
                 if !metadata.is_dir() {
                     return Err(WorktreeError::UnsafePath(
@@ -456,6 +640,19 @@ fn validate_destination(root: &Path, destination: &Path) -> Result<(), WorktreeE
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_link_or_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link_or_reparse_point(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 fn check_case_collision(directory: &Path, name: &OsStr) -> Result<(), WorktreeError> {

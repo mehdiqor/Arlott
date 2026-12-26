@@ -159,6 +159,15 @@ fn worktree_open_previews_creates_and_preserves_a_dirty_sibling() {
     assert_eq!(preview["data"]["path"], feature_arg);
     assert_eq!(preview["data"]["branch"], "feature/demo");
     assert_eq!(preview["data"]["head"], base);
+    assert_eq!(
+        preview["data"]["space"]["requiredBytes"],
+        arlott_git::DEFAULT_MINIMUM_FREE_BYTES
+    );
+    assert!(
+        preview["data"]["space"]["availableBytes"]
+            .as_u64()
+            .is_some_and(|available| available >= arlott_git::DEFAULT_MINIMUM_FREE_BYTES)
+    );
     assert!(!feature_path.exists());
     let absent = fixture.git_output(
         &fixture.repository,
@@ -186,6 +195,10 @@ fn worktree_open_previews_creates_and_preserves_a_dirty_sibling() {
     assert_eq!(opened["data"]["path"], feature_arg);
     assert_eq!(opened["data"]["branch"], "feature/demo");
     assert_eq!(opened["data"]["head"], base);
+    assert_eq!(
+        opened["data"]["space"]["requiredBytes"],
+        arlott_git::DEFAULT_MINIMUM_FREE_BYTES
+    );
     assert_eq!(
         opened["data"]["worktrees"].as_array().map(Vec::len),
         Some(2)
@@ -328,6 +341,56 @@ fn worktree_open_previews_creates_and_preserves_a_dirty_sibling() {
         "worktree.branch_exists"
     );
     assert!(!root.join("existing").exists());
+
+    let low_space_path = root.join("nested").join("low-space");
+    let minimum = u64::MAX.to_string();
+    let low_space = fixture.arlott(&[
+        "worktree",
+        "open",
+        "--root",
+        root_arg,
+        "--path",
+        path_str(&low_space_path),
+        "--branch",
+        "feature/low-space",
+        "--minimum-free-bytes",
+        &minimum,
+        "--confirm",
+        "--json",
+    ]);
+    let low_space = json(&low_space, 6);
+    assert_eq!(
+        low_space["diagnostics"][0]["key"],
+        "worktree.insufficient_space"
+    );
+    assert_eq!(
+        low_space["diagnostics"][0]["details"]["requiredBytes"],
+        u64::MAX
+    );
+    assert!(
+        low_space["diagnostics"][0]["details"]["availableBytes"]
+            .as_u64()
+            .is_some_and(|available| available < u64::MAX)
+    );
+    assert!(!low_space_path.exists());
+    assert!(!root.join("nested").exists());
+    assert_eq!(
+        fixture.git_ok(&["branch", "--list", "feature/low-space"]),
+        ""
+    );
+    let text = fixture.arlott(&[
+        "worktree",
+        "open",
+        "--root",
+        root_arg,
+        "--path",
+        path_str(&root.join("preview")),
+        "--branch",
+        "feature/preview",
+    ]);
+    assert_eq!(text.status.code(), Some(0), "{}", contents(&text.stderr));
+    assert!(contents(&text.stdout).contains("bytes available, minimum"));
+    assert!(!root.join("preview").exists());
 }
 
 #[test]

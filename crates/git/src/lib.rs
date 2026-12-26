@@ -27,7 +27,8 @@ use std::{
 };
 pub use tokio_util::sync::CancellationToken;
 pub use worktree::{
-    OpenedWorktree, WorktreeBlocker, WorktreeCleanup, WorktreeError, WorktreeOpenPreview,
+    DEFAULT_MINIMUM_FREE_BYTES, OpenedWorktree, WorktreeBlocker, WorktreeCleanup, WorktreeError,
+    WorktreeOpenPreview, WorktreeSpace,
 };
 
 #[derive(Debug, thiserror::Error)]

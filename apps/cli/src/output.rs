@@ -278,6 +278,7 @@ impl Diagnostic {
         }
     }
     pub fn worktree(error: WorktreeError) -> Self {
+        let mut details = None;
         let (exit, key, message) = match error {
             WorktreeError::Git(error) => {
                 return Self::inspection(InspectionError::Git(error.into()));
@@ -350,6 +351,22 @@ impl Diagnostic {
                 "The directory no longer matches the registered checkout. Review it before cleanup."
                     .into(),
             ),
+            WorktreeError::InsufficientSpace {
+                available,
+                required,
+            } => {
+                details = Some(json!({
+                    "availableBytes": available,
+                    "requiredBytes": required,
+                }));
+                (
+                    6,
+                    "worktree.insufficient_space",
+                    format!(
+                        "The worktree destination has {available} bytes available; at least {required} bytes are required."
+                    ),
+                )
+            }
             WorktreeError::Io(error) => (
                 7,
                 "worktree.io_failed",
@@ -366,7 +383,7 @@ impl Diagnostic {
             exit,
             key,
             message,
-            details: None,
+            details,
         }
     }
     pub fn workflow(error: arlott_domain::workflow::Error) -> Self {
@@ -816,10 +833,12 @@ fn write_worktree_text(writer: &mut impl Write, command: &str, data: &Value) -> 
             if data["preview"].as_bool().unwrap_or(false) {
                 writeln!(
                     writer,
-                    "Preview worktree {} at {} from {}; pass --confirm to create.",
+                    "Preview worktree {} at {} from {} ({} bytes available, minimum {}); pass --confirm to create.",
                     data["branch"].as_str().unwrap_or(""),
                     data["path"].as_str().unwrap_or(""),
                     data["head"].as_str().unwrap_or(""),
+                    data["space"]["availableBytes"].as_u64().unwrap_or(0),
+                    data["space"]["requiredBytes"].as_u64().unwrap_or(0),
                 )
             } else {
                 writeln!(writer, "{}", data["path"].as_str().unwrap_or(""))
