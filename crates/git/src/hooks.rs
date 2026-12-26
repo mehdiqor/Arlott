@@ -65,6 +65,16 @@ pub struct HookInstallation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorktreeHookInstallation {
+    pub version: u32,
+    pub configured_hooks_path: String,
+    pub previous_worktree_hooks_path: Option<String>,
+    pub chained_hooks_directory: String,
+    pub dispatcher_directory: String,
+    pub files: Vec<HookFile>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GlobalHookInstallation {
     pub version: u32,
     pub configured_hooks_path: String,
@@ -80,6 +90,12 @@ pub struct HookInstallOutcome {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeHookInstallOutcome {
+    pub installation: WorktreeHookInstallation,
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GlobalHookInstallOutcome {
     pub installation: GlobalHookInstallation,
     pub changed: bool,
@@ -89,6 +105,12 @@ pub struct GlobalHookInstallOutcome {
 pub struct HookRemovalOutcome {
     pub removed: bool,
     pub restored_local_hooks_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeHookRemovalOutcome {
+    pub removed: bool,
+    pub restored_worktree_hooks_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -159,6 +181,7 @@ impl GlobalHookConsent {
 #[serde(rename_all = "kebab-case")]
 pub enum HookScope {
     Local,
+    Worktree,
     Global,
 }
 
@@ -166,6 +189,7 @@ impl HookScope {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Local => "local",
+            Self::Worktree => "worktree",
             Self::Global => "global",
         }
     }
@@ -228,6 +252,7 @@ pub struct HookRepairPlan {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HookStatus {
     pub local: HookScopeStatus,
+    pub worktree: HookScopeStatus,
     pub global: HookScopeStatus,
     pub managers: Vec<DetectedHookManager>,
     pub existing_hooks: Vec<String>,
@@ -263,6 +288,8 @@ pub enum HookError {
     NonUtf8,
     #[error("existing hook managers require explicit chaining consent: {0}")]
     ExistingManagerConflict(String),
+    #[error("worktree hook installation requires extensions.worktreeConfig to be enabled")]
+    WorktreeConfigRequired,
     #[error("global hook installation requires explicit consent")]
     GlobalConsentRequired,
     #[error("the hook repair plan is stale; inspect the current state again")]
@@ -287,6 +314,12 @@ struct LocalInspection {
     status: HookScopeStatus,
     findings: Vec<HookFinding>,
     existing_hooks: Vec<String>,
+    repairs: Vec<HookRepairChange>,
+}
+
+struct WorktreeInspection {
+    status: HookScopeStatus,
+    findings: Vec<HookFinding>,
     repairs: Vec<HookRepairChange>,
 }
 
@@ -526,6 +559,245 @@ impl Git {
         })
     }
 
+    /// Install or verify an owned per-worktree hook dispatcher.
+    ///
+    /// The repository must enable `extensions.worktreeConfig`. Detected
+    /// third-party hook managers require explicit chaining consent, and a
+    /// repeated install is a no-op only while every recorded file and the
+    /// worktree configuration match.
+    pub async fn install_worktree_hooks(
+        &self,
+        expected: &RepositorySnapshot,
+        options: &HookInstallOptions,
+        cancel: &CancellationToken,
+    ) -> Result<WorktreeHookInstallOutcome, HookError> {
+        let cwd = expected.location.command_directory();
+        if self.inspect(cwd, cancel).await? != *expected {
+            return Err(GitError::Changed.into());
+        }
+        if !self.worktree_config_enabled(cwd, cancel).await? {
+            return Err(HookError::WorktreeConfigRequired);
+        }
+        let layout = worktree_managed_layout(&expected.location.git_dir)?;
+        if let Some(installation) = read_worktree_installation(&layout.state)? {
+            validate_worktree_installation(&installation, &layout)?;
+            self.verify_worktree_installed(cwd, cancel, &layout, &installation)
+                .await?;
+            return Ok(WorktreeHookInstallOutcome {
+                installation,
+                changed: false,
+            });
+        }
+        match check_not_symlink(
+            &layout.hooks,
+            "worktree dispatcher directory is a symbolic link",
+        )? {
+            Some(metadata) if metadata.is_dir() => {
+                return Err(HookError::DispatcherExists(layout.hooks));
+            }
+            Some(_) => {
+                return Err(HookError::InvalidState(
+                    "worktree dispatcher directory path is not a directory".into(),
+                ));
+            }
+            None => {}
+        }
+
+        let previous_worktree_values = self.worktree_config_values(cwd, cancel).await?;
+        if previous_worktree_values.len() > 1 {
+            return Err(HookError::AmbiguousConfig);
+        }
+        let previous_worktree = previous_worktree_values.first().cloned();
+        let previous_effective = self.effective_hooks_directory(cwd, cancel).await?;
+        if paths_equivalent(&previous_effective, &layout.hooks) {
+            return Err(HookError::OwnershipConflict(
+                "the existing worktree hooks path already points at the Arlott dispatcher directory"
+                    .into(),
+            ));
+        }
+        let detected = detect_hook_managers(expected, &previous_effective)?;
+        let unconsented: Vec<&str> = detected
+            .iter()
+            .map(|manager| manager.manager)
+            .filter(|manager| !options.chain_managers.contains(manager))
+            .map(HookManager::name)
+            .collect();
+        if !unconsented.is_empty() {
+            return Err(HookError::ExistingManagerConflict(unconsented.join(", ")));
+        }
+
+        let mut events = DEFAULT_HOOK_EVENTS
+            .iter()
+            .map(|event| (*event).to_owned())
+            .collect::<BTreeSet<_>>();
+        for event in existing_hook_events(&previous_effective)? {
+            events.insert(event);
+        }
+        let chained_hooks_directory = path_to_string(&previous_effective)?;
+        let configured_hooks_path = path_to_string(&layout.hooks)?;
+        let mut files = Vec::new();
+        let mut writes = Vec::new();
+        for event in &events {
+            let content = wrapper_script(&chained_hooks_directory, event);
+            files.push(HookFile {
+                event: event.clone(),
+                sha256: digest_hex(&content),
+            });
+            writes.push((event.clone(), content));
+        }
+        let installation = WorktreeHookInstallation {
+            version: DISPATCHER_VERSION,
+            configured_hooks_path: configured_hooks_path.clone(),
+            previous_worktree_hooks_path: previous_worktree.clone(),
+            chained_hooks_directory,
+            dispatcher_directory: configured_hooks_path.clone(),
+            files,
+        };
+        validate_worktree_installation(&installation, &layout)?;
+        let mut state_bytes = serde_json::to_vec_pretty(&installation).map_err(|_| {
+            HookError::InvalidState("could not encode worktree hook installation state".into())
+        })?;
+        state_bytes.push(b'\n');
+
+        let current_worktree = self.worktree_config_values(cwd, cancel).await?;
+        if current_worktree != previous_worktree_values {
+            return Err(HookError::OwnershipConflict(
+                "worktree core.hooksPath changed while preparing the installation".into(),
+            ));
+        }
+        let current_effective = self.effective_hooks_directory(cwd, cancel).await?;
+        if !paths_equivalent(&current_effective, &previous_effective) {
+            return Err(HookError::OwnershipConflict(
+                "the effective hooks directory changed while preparing the installation".into(),
+            ));
+        }
+
+        let mut created_dirs = Vec::new();
+        if let Err(error) = ensure_directory(&layout.base, &mut created_dirs) {
+            cleanup_created_dirs(&created_dirs);
+            return Err(error);
+        }
+        if let Err(error) = fs::create_dir(&layout.hooks) {
+            cleanup_created_dirs(&created_dirs);
+            return Err(error.into());
+        }
+        created_dirs.push(layout.hooks.clone());
+
+        let mut written = Vec::new();
+        for (event, content) in &writes {
+            let path = layout.hooks.join(event);
+            if let Err(error) = atomic_write(&path, content, 0o755) {
+                cleanup_install_files(&written, &layout.state, &created_dirs);
+                return Err(error);
+            }
+            written.push(path);
+        }
+        if let Err(error) = atomic_write(&layout.state, &state_bytes, 0o600) {
+            cleanup_install_files(&written, &layout.state, &created_dirs);
+            return Err(error);
+        }
+        if let Err(error) = self
+            .set_worktree_hooks_path(cwd, &configured_hooks_path, cancel)
+            .await
+        {
+            cleanup_install_files(&written, &layout.state, &created_dirs);
+            return Err(error);
+        }
+        if let Err(error) = self
+            .verify_worktree_installed(cwd, cancel, &layout, &installation)
+            .await
+        {
+            self.rollback_worktree_config(cwd, cancel, previous_worktree.as_deref())
+                .await;
+            cleanup_install_files(&written, &layout.state, &created_dirs);
+            return Err(error);
+        }
+        Ok(WorktreeHookInstallOutcome {
+            installation,
+            changed: true,
+        })
+    }
+
+    /// Remove an owned per-worktree dispatcher and restore its worktree setting.
+    pub async fn uninstall_worktree_hooks(
+        &self,
+        expected: &RepositorySnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<WorktreeHookRemovalOutcome, HookError> {
+        let cwd = expected.location.command_directory();
+        if self.inspect(cwd, cancel).await? != *expected {
+            return Err(GitError::Changed.into());
+        }
+        let layout = worktree_managed_layout(&expected.location.git_dir)?;
+        if !self.worktree_config_enabled(cwd, cancel).await? {
+            if read_worktree_installation(&layout.state)?.is_some() {
+                return Err(HookError::OwnershipConflict(
+                    "extensions.worktreeConfig is disabled for an existing worktree hook dispatcher"
+                        .into(),
+                ));
+            }
+            return Ok(WorktreeHookRemovalOutcome {
+                removed: false,
+                restored_worktree_hooks_path: None,
+            });
+        }
+        let Some(installation) = read_worktree_installation(&layout.state)? else {
+            let configured = path_to_string(&layout.hooks)?;
+            let values = self.worktree_config_values(cwd, cancel).await?;
+            if values.iter().any(|value| value == &configured) {
+                return Err(HookError::MissingState);
+            }
+            return Ok(WorktreeHookRemovalOutcome {
+                removed: false,
+                restored_worktree_hooks_path: None,
+            });
+        };
+        validate_worktree_installation(&installation, &layout)?;
+        self.verify_worktree_installed(cwd, cancel, &layout, &installation)
+            .await?;
+
+        let all_events = installation
+            .files
+            .iter()
+            .map(|file| file.event.clone())
+            .collect::<Vec<_>>();
+        let mut removed = Vec::new();
+        for event in &all_events {
+            if let Err(error) = fs::remove_file(layout.hooks.join(event)) {
+                let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
+                return Err(error.into());
+            }
+            removed.push(event.clone());
+        }
+        if let Err(error) = fs::remove_dir(&layout.hooks) {
+            let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
+            return Err(error.into());
+        }
+        let restored = match &installation.previous_worktree_hooks_path {
+            Some(value) => self.set_worktree_hooks_path(cwd, value, cancel).await,
+            None => self.unset_worktree_hooks_path(cwd, cancel).await,
+        };
+        if let Err(error) = restored {
+            let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
+            return Err(error);
+        }
+        if let Err(error) = fs::remove_file(&layout.state) {
+            let _ = self
+                .set_worktree_hooks_path(cwd, &installation.configured_hooks_path, cancel)
+                .await;
+            let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
+            return Err(error.into());
+        }
+        let _ = fs::remove_dir(&layout.base);
+        if let Some(parent) = layout.base.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+        Ok(WorktreeHookRemovalOutcome {
+            removed: true,
+            restored_worktree_hooks_path: installation.previous_worktree_hooks_path,
+        })
+    }
+
     /// Install or verify an owned user-global hook dispatcher.
     ///
     /// Global installation requires explicit consent and forwards each
@@ -729,6 +1001,7 @@ impl Git {
         let global = self.inspect_global(cwd, cancel).await?;
         let global_dispatcher = (!global.status.dispatcher_directory.is_empty())
             .then(|| PathBuf::from(&global.status.dispatcher_directory));
+        let worktree = self.inspect_worktree(expected, cancel).await?;
         let local = self
             .inspect_local(expected, cancel, global_dispatcher.as_deref())
             .await?;
@@ -737,6 +1010,7 @@ impl Git {
             &self.effective_hooks_directory(cwd, cancel).await?,
         )?;
         let mut findings = global.findings;
+        findings.extend(worktree.findings);
         findings.extend(local.findings);
         for manager in &managers {
             findings.push(HookFinding {
@@ -751,10 +1025,12 @@ impl Git {
             });
         }
         let mut repairs = local.repairs;
+        repairs.extend(worktree.repairs);
         repairs.extend(global.repairs);
         let repair = repair_plan(repairs);
         Ok(HookStatus {
             local: local.status,
+            worktree: worktree.status,
             global: global.status,
             managers,
             existing_hooks: local.existing_hooks,
@@ -783,8 +1059,10 @@ impl Git {
             return Err(HookError::StaleRepairPlan);
         }
         let local_layout = managed_layout(&expected.location.common_dir)?;
+        let worktree_layout = worktree_managed_layout(&expected.location.git_dir)?;
         let global_layout = global_layout()?;
         let local_installation = read_installation(&local_layout.state)?;
+        let worktree_installation = read_worktree_installation(&worktree_layout.state)?;
         let global_installation = read_global_installation(&global_layout.state)?;
         let mut applied = Vec::new();
         let mut created_dirs = Vec::new();
@@ -793,6 +1071,12 @@ impl Git {
                 let content = match change.scope {
                     HookScope::Local => {
                         let installation = local_installation
+                            .as_ref()
+                            .ok_or(HookError::StaleRepairPlan)?;
+                        wrapper_script(&installation.chained_hooks_directory, &change.event)
+                    }
+                    HookScope::Worktree => {
+                        let installation = worktree_installation
                             .as_ref()
                             .ok_or(HookError::StaleRepairPlan)?;
                         wrapper_script(&installation.chained_hooks_directory, &change.event)
@@ -812,6 +1096,7 @@ impl Git {
                 }
                 let layout = match change.scope {
                     HookScope::Local => &local_layout,
+                    HookScope::Worktree => &worktree_layout,
                     HookScope::Global => &global_layout,
                 };
                 ensure_repair_directory(layout, &mut created_dirs)?;
@@ -869,6 +1154,29 @@ impl Git {
         if !paths_equivalent(&effective, &layout.hooks) {
             return Err(HookError::OwnershipConflict(
                 "a higher-scope core.hooksPath overrides the Arlott dispatcher".into(),
+            ));
+        }
+        verify_dispatcher_files(layout, &installation.files)
+    }
+
+    async fn verify_worktree_installed(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        layout: &ManagedLayout,
+        installation: &WorktreeHookInstallation,
+    ) -> Result<(), HookError> {
+        let worktree = self.worktree_config_values(cwd, cancel).await?;
+        if worktree.as_slice() != [installation.configured_hooks_path.as_str()] {
+            return Err(HookError::OwnershipConflict(
+                "worktree core.hooksPath was changed outside Arlott".into(),
+            ));
+        }
+        let effective = self.effective_hooks_directory(cwd, cancel).await?;
+        if !paths_equivalent(&effective, &layout.hooks) {
+            return Err(HookError::OwnershipConflict(
+                "the effective hooks directory does not match the Arlott worktree dispatcher"
+                    .into(),
             ));
         }
         verify_dispatcher_files(layout, &installation.files)
@@ -1151,6 +1459,284 @@ impl Git {
         })
     }
 
+    async fn inspect_worktree(
+        &self,
+        expected: &RepositorySnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<WorktreeInspection, HookError> {
+        let cwd = expected.location.command_directory();
+        let dispatcher_path = expected
+            .location
+            .git_dir
+            .join("arlott")
+            .join("worktree")
+            .join("hooks");
+        let dispatcher_string = path_to_string(&dispatcher_path)?;
+        let mut status = HookScopeStatus {
+            scope: HookScope::Worktree,
+            state: HookState::NotInstalled,
+            configured_hooks_path: None,
+            effective_hooks_directory: None,
+            chained_hooks_directory: None,
+            dispatcher_directory: dispatcher_string.clone(),
+            managed_files: Vec::new(),
+        };
+        let mut findings = Vec::new();
+        let mut repairs = Vec::new();
+        let layout = match worktree_managed_layout(&expected.location.git_dir) {
+            Ok(layout) => layout,
+            Err(HookError::InvalidState(message)) => {
+                status.state = HookState::InvalidState;
+                findings.push(finding(
+                    HookScope::Worktree,
+                    "hook.invalid_state",
+                    HookSeverity::Error,
+                    message,
+                    Some(dispatcher_string),
+                ));
+                return Ok(WorktreeInspection {
+                    status,
+                    findings,
+                    repairs,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let effective = self.effective_hooks_directory(cwd, cancel).await?;
+        let effective_string = path_to_string(&effective)?;
+        status.effective_hooks_directory = Some(effective_string.clone());
+        if !self.worktree_config_enabled(cwd, cancel).await? {
+            if read_worktree_installation(&layout.state)?.is_some() {
+                status.state = HookState::InvalidState;
+                findings.push(finding(
+                    HookScope::Worktree,
+                    "hook.worktree_config_disabled",
+                    HookSeverity::Error,
+                    "extensions.worktreeConfig is disabled for an existing worktree hook dispatcher",
+                    Some(dispatcher_string),
+                ));
+            } else if check_not_symlink(
+                &layout.hooks,
+                "worktree dispatcher directory is a symbolic link",
+            )?
+            .is_some()
+            {
+                status.state = HookState::OwnershipConflict;
+                findings.push(finding(
+                    HookScope::Worktree,
+                    "hook.dispatcher_exists",
+                    HookSeverity::Error,
+                    "an unowned worktree dispatcher path already exists",
+                    Some(dispatcher_string),
+                ));
+            }
+            return Ok(WorktreeInspection {
+                status,
+                findings,
+                repairs,
+            });
+        }
+        let values = self.worktree_config_values(cwd, cancel).await?;
+        if values.len() > 1 {
+            status.state = HookState::AmbiguousConfig;
+            findings.push(finding(
+                HookScope::Worktree,
+                "hook.ambiguous_config",
+                HookSeverity::Error,
+                "core.hooksPath has multiple worktree values; refusing to guess which one to restore",
+                None,
+            ));
+            return Ok(WorktreeInspection {
+                status,
+                findings,
+                repairs,
+            });
+        }
+        status.configured_hooks_path = values.first().cloned();
+        let installation = read_worktree_installation(&layout.state)?;
+        match installation {
+            None => {
+                let points_at_dispatcher = values.iter().any(|value| {
+                    value == &dispatcher_string || paths_equivalent(Path::new(value), &layout.hooks)
+                });
+                if points_at_dispatcher {
+                    status.state = HookState::MissingState;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.missing_state",
+                        HookSeverity::Error,
+                        "worktree core.hooksPath points to the Arlott dispatcher without installation state",
+                        Some(dispatcher_string),
+                    ));
+                } else if check_not_symlink(
+                    &layout.hooks,
+                    "worktree dispatcher directory is a symbolic link",
+                )?
+                .is_some()
+                {
+                    status.state = HookState::OwnershipConflict;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.dispatcher_exists",
+                        HookSeverity::Error,
+                        "an unowned worktree dispatcher path already exists",
+                        Some(dispatcher_string),
+                    ));
+                } else {
+                    status.state = HookState::NotInstalled;
+                    if status.configured_hooks_path.is_some() && !effective.is_dir() {
+                        findings.push(finding(
+                            HookScope::Worktree,
+                            "hook.chained_directory_missing",
+                            HookSeverity::Error,
+                            "the configured worktree hooks directory does not exist",
+                            Some(effective_string),
+                        ));
+                    }
+                }
+            }
+            Some(installation) => {
+                status.chained_hooks_directory = Some(installation.chained_hooks_directory.clone());
+                status.managed_files = installation
+                    .files
+                    .iter()
+                    .map(|file| file.event.clone())
+                    .collect();
+                if installation.version != DISPATCHER_VERSION {
+                    status.state = HookState::InvalidState;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.stale_version",
+                        HookSeverity::Error,
+                        format!(
+                            "worktree installation state version {} is not supported; reinstall the dispatcher",
+                            installation.version
+                        ),
+                        None,
+                    ));
+                    return Ok(WorktreeInspection {
+                        status,
+                        findings,
+                        repairs,
+                    });
+                }
+                if let Err(error) = validate_worktree_installation(&installation, &layout) {
+                    status.state = HookState::InvalidState;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.invalid_state",
+                        HookSeverity::Error,
+                        error.to_string(),
+                        None,
+                    ));
+                    return Ok(WorktreeInspection {
+                        status,
+                        findings,
+                        repairs,
+                    });
+                }
+                status.state = HookState::Installed;
+                let mut config_conflict = false;
+                if values.as_slice() != [installation.configured_hooks_path.as_str()] {
+                    status.state = HookState::OwnershipConflict;
+                    config_conflict = true;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.config_changed",
+                        HookSeverity::Error,
+                        "worktree core.hooksPath was changed outside Arlott",
+                        Some(installation.configured_hooks_path.clone()),
+                    ));
+                }
+                if !paths_equivalent(&effective, &layout.hooks) {
+                    status.state = HookState::OwnershipConflict;
+                    config_conflict = true;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.effective_changed",
+                        HookSeverity::Error,
+                        "the effective hooks directory does not match the Arlott worktree dispatcher",
+                        Some(effective_string.clone()),
+                    ));
+                }
+                let observation = observe_dispatcher_files(&layout, &installation.files)?;
+                let mut files_changed = false;
+                for event in &observation.missing {
+                    files_changed = true;
+                    let path = layout.hooks.join(event);
+                    let path_string = path_to_string(&path)?;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.dispatcher_missing",
+                        HookSeverity::Error,
+                        "a managed worktree hook dispatcher file is missing",
+                        Some(path_string.clone()),
+                    ));
+                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    repairs.push(HookRepairChange {
+                        scope: HookScope::Worktree,
+                        action: "restore".into(),
+                        path: path_string.clone(),
+                        event: event.clone(),
+                        diff: script_diff(&path_string, None, &content),
+                    });
+                }
+                for (event, observed) in &observation.modified {
+                    files_changed = true;
+                    let path = layout.hooks.join(event);
+                    let path_string = path_to_string(&path)?;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.dispatcher_modified",
+                        HookSeverity::Error,
+                        "a managed worktree hook dispatcher file was modified",
+                        Some(path_string.clone()),
+                    ));
+                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    repairs.push(HookRepairChange {
+                        scope: HookScope::Worktree,
+                        action: "restore".into(),
+                        path: path_string.clone(),
+                        event: event.clone(),
+                        diff: script_diff(&path_string, Some(observed), &content),
+                    });
+                }
+                for entry in &observation.unexpected {
+                    files_changed = true;
+                    status.state = HookState::OwnershipConflict;
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.dispatcher_unexpected",
+                        HookSeverity::Error,
+                        "the worktree dispatcher directory contains an unexpected entry",
+                        Some(entry.clone()),
+                    ));
+                }
+                if files_changed && status.state == HookState::Installed {
+                    status.state = HookState::OwnershipConflict;
+                }
+                if config_conflict || !observation.unexpected.is_empty() {
+                    repairs.clear();
+                }
+                let chained = Path::new(&installation.chained_hooks_directory);
+                if !chained.is_dir() {
+                    findings.push(finding(
+                        HookScope::Worktree,
+                        "hook.chained_directory_missing",
+                        HookSeverity::Error,
+                        "the chained worktree hooks directory does not exist",
+                        Some(installation.chained_hooks_directory.clone()),
+                    ));
+                }
+            }
+        }
+        Ok(WorktreeInspection {
+            status,
+            findings,
+            repairs,
+        })
+    }
+
     async fn inspect_global(
         &self,
         cwd: &Path,
@@ -1428,6 +2014,58 @@ impl Git {
         }
     }
 
+    async fn worktree_config_enabled(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<bool, HookError> {
+        let output = self
+            .command(
+                cwd,
+                &[
+                    "config",
+                    "--local",
+                    "--type=bool",
+                    "--get",
+                    "extensions.worktreeConfig",
+                ],
+                cancel,
+            )
+            .await
+            .map_err(GitError::from)?;
+        match output.status.code() {
+            Some(0) => match parse_config_lines(&output.stdout)?.as_slice() {
+                [value] if value == "true" => Ok(true),
+                [value] if value == "false" => Ok(false),
+                _ => Err(HookError::InvalidState(
+                    "extensions.worktreeConfig is not a boolean value".into(),
+                )),
+            },
+            Some(1) if output.stderr.is_empty() => Ok(false),
+            _ => Err(GitError::Process(output.into_failure()).into()),
+        }
+    }
+
+    async fn worktree_config_values(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, HookError> {
+        let output = self
+            .command(
+                cwd,
+                &["config", "--worktree", "--get-all", "core.hooksPath"],
+                cancel,
+            )
+            .await
+            .map_err(GitError::from)?;
+        match output.status.code() {
+            Some(0) => parse_config_lines(&output.stdout),
+            Some(1) if output.stderr.is_empty() => Ok(Vec::new()),
+            _ => Err(GitError::Process(output.into_failure()).into()),
+        }
+    }
+
     async fn effective_hooks_directory(
         &self,
         cwd: &Path,
@@ -1463,6 +2101,35 @@ impl Git {
         self.checked(
             cwd,
             &["config", "--local", "--unset-all", "core.hooksPath"],
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn set_worktree_hooks_path(
+        &self,
+        cwd: &Path,
+        value: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), HookError> {
+        self.checked(
+            cwd,
+            &["config", "--worktree", "core.hooksPath", value],
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn unset_worktree_hooks_path(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(), HookError> {
+        self.checked(
+            cwd,
+            &["config", "--worktree", "--unset-all", "core.hooksPath"],
             cancel,
         )
         .await?;
@@ -1510,6 +2177,22 @@ impl Git {
             }
             None => {
                 let _ = self.unset_local_hooks_path(cwd, cancel).await;
+            }
+        }
+    }
+
+    async fn rollback_worktree_config(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        previous_worktree: Option<&str>,
+    ) {
+        match previous_worktree {
+            Some(value) => {
+                let _ = self.set_worktree_hooks_path(cwd, value, cancel).await;
+            }
+            None => {
+                let _ = self.unset_worktree_hooks_path(cwd, cancel).await;
             }
         }
     }
@@ -1586,6 +2269,15 @@ fn managed_layout(common_dir: &Path) -> Result<ManagedLayout, HookError> {
     managed_layout_from_base(common_dir.join("arlott"))
 }
 
+fn worktree_managed_layout(git_dir: &Path) -> Result<ManagedLayout, HookError> {
+    if !git_dir.is_absolute() {
+        return Err(HookError::InvalidState(
+            "worktree git directory is not absolute".into(),
+        ));
+    }
+    managed_layout_from_base(git_dir.join("arlott").join("worktree"))
+}
+
 fn managed_layout_from_base(base: PathBuf) -> Result<ManagedLayout, HookError> {
     if !base.is_absolute() {
         return Err(HookError::InvalidState(
@@ -1638,6 +2330,12 @@ fn read_installation(state_path: &Path) -> Result<Option<HookInstallation>, Hook
     read_json_state(state_path, "installation state")
 }
 
+fn read_worktree_installation(
+    state_path: &Path,
+) -> Result<Option<WorktreeHookInstallation>, HookError> {
+    read_json_state(state_path, "worktree installation state")
+}
+
 fn read_global_installation(
     state_path: &Path,
 ) -> Result<Option<GlobalHookInstallation>, HookError> {
@@ -1688,6 +2386,31 @@ fn validate_installation(
     if installation.chained_hooks_directory.trim().is_empty() {
         return Err(HookError::InvalidState(
             "installation state has no chained hooks directory".into(),
+        ));
+    }
+    validate_installation_files(&installation.files)
+}
+
+fn validate_worktree_installation(
+    installation: &WorktreeHookInstallation,
+    layout: &ManagedLayout,
+) -> Result<(), HookError> {
+    if installation.version != DISPATCHER_VERSION {
+        return Err(HookError::InvalidState(
+            "unsupported worktree hook dispatcher version".into(),
+        ));
+    }
+    let configured = path_to_string(&layout.hooks)?;
+    if installation.dispatcher_directory != configured
+        || installation.configured_hooks_path != configured
+    {
+        return Err(HookError::InvalidState(
+            "worktree installation state belongs to a different dispatcher directory".into(),
+        ));
+    }
+    if installation.chained_hooks_directory.trim().is_empty() {
+        return Err(HookError::InvalidState(
+            "worktree installation state has no chained hooks directory".into(),
         ));
     }
     validate_installation_files(&installation.files)
@@ -1856,6 +2579,30 @@ fn restore_dispatcher(
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(HookError::OwnershipConflict(
                 "dispatcher directory was replaced during rollback".into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&layout.hooks)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    for event in events {
+        let content = wrapper_script(&installation.chained_hooks_directory, event);
+        atomic_write(&layout.hooks.join(event), &content, 0o755)?;
+    }
+    Ok(())
+}
+
+fn restore_worktree_dispatcher(
+    layout: &ManagedLayout,
+    installation: &WorktreeHookInstallation,
+    events: &[String],
+) -> Result<(), HookError> {
+    match fs::symlink_metadata(&layout.hooks) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(HookError::OwnershipConflict(
+                "worktree dispatcher directory was replaced during rollback".into(),
             ));
         }
         Ok(_) => {}

@@ -69,11 +69,28 @@ impl Fixture {
         self.git_output(&self.repository, args)
     }
 
+    fn git_ok_in(&self, cwd: &Path, args: &[&str]) -> String {
+        let output = self.git_output(cwd, args);
+        assert!(
+            output.status.success(),
+            "git {args:?} in {cwd:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("text fixture output")
+            .trim_end()
+            .to_owned()
+    }
+
     fn commit_file(&self, name: &str, content: &str) -> String {
-        fs::write(self.repository.join(name), content).expect("fixture file");
-        self.git_ok(&["add", "--", name]);
-        self.git_ok(&["commit", "-m", "fixture: add file"]);
-        self.git_ok(&["rev-parse", "HEAD"])
+        self.commit_file_in(&self.repository, name, content)
+    }
+
+    fn commit_file_in(&self, cwd: &Path, name: &str, content: &str) -> String {
+        fs::write(cwd.join(name), content).expect("fixture file");
+        self.git_ok_in(cwd, &["add", "--", name]);
+        self.git_ok_in(cwd, &["commit", "-m", "fixture: add file"]);
+        self.git_ok_in(cwd, &["rev-parse", "HEAD"])
     }
 
     fn local_hooks_path(&self) -> Option<String> {
@@ -101,6 +118,20 @@ impl Fixture {
             ),
             Some(1) => None,
             other => panic!("unexpected git config status {other:?}"),
+        }
+    }
+
+    fn worktree_hooks_path(&self, cwd: &Path) -> Option<String> {
+        let output = self.git_output(cwd, &["config", "--worktree", "--get", "core.hooksPath"]);
+        match output.status.code() {
+            Some(0) => Some(
+                String::from_utf8(output.stdout)
+                    .expect("text config")
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned(),
+            ),
+            Some(1) => None,
+            other => panic!("unexpected git worktree config status {other:?}"),
         }
     }
 
@@ -184,6 +215,7 @@ fn status_reports_uninstalled_hooks_without_writing() {
     let status = json(&fixture.arlott(&["hooks", "status", "--json"]), 0);
     assert_eq!(status["command"], "hooks status");
     assert_eq!(status["data"]["local"]["state"], "not-installed");
+    assert_eq!(status["data"]["worktree"]["state"], "not-installed");
     assert_eq!(status["data"]["global"]["state"], "not-installed");
     assert_eq!(status["data"]["managers"], serde_json::json!([]));
     assert_eq!(status["data"]["findings"], serde_json::json!([]));
@@ -210,6 +242,14 @@ fn status_reports_uninstalled_hooks_without_writing() {
         2,
     );
     assert_eq!(invalid["diagnostics"][0]["key"], "invocation.invalid");
+    let conflicting_scope = json(
+        &fixture.arlott(&["hooks", "install", "--global", "--worktree", "--json"]),
+        2,
+    );
+    assert_eq!(
+        conflicting_scope["diagnostics"][0]["key"],
+        "invocation.invalid"
+    );
 
     assert_eq!(
         fs::read(fixture.repository.join(".git/config")).expect("config bytes"),
@@ -453,4 +493,274 @@ fn global_install_requires_consent_and_restores_prior_setting() {
         0,
     );
     assert_eq!(repeated["data"]["removed"], false);
+}
+
+#[test]
+fn worktree_install_is_isolated_and_restores_previous_setting() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    let linked = fixture.root.join("linked worktree");
+    let linked_arg = path_slash(&linked);
+    fixture.git_ok(&["worktree", "add", "-b", "feature/demo", &linked_arg]);
+    let log = fixture.root.join("hook.log");
+    let custom = fixture.root.join("worktree hooks");
+    write_hook(
+        &custom,
+        "pre-commit",
+        &append_hook_script(&log, "worktree-custom"),
+    );
+    let custom_value = path_slash(&custom);
+
+    let missing_extension = json(
+        &fixture.arlott_in(&linked, &["hooks", "install", "--worktree", "--json"]),
+        6,
+    );
+    assert_eq!(
+        missing_extension["diagnostics"][0]["key"],
+        "hooks.worktree_config_required"
+    );
+    assert_eq!(fixture.local_hooks_path(), None);
+
+    fixture.git_ok(&["config", "extensions.worktreeConfig", "true"]);
+    fixture.git_ok_in(
+        &linked,
+        &["config", "--worktree", "core.hooksPath", &custom_value],
+    );
+    let installed = json(
+        &fixture.arlott_in(&linked, &["hooks", "install", "--worktree", "--json"]),
+        0,
+    );
+    assert_eq!(installed["command"], "hooks install");
+    assert_eq!(installed["data"]["scope"], "worktree");
+    assert_eq!(installed["data"]["changed"], true);
+    assert_eq!(
+        installed["data"]["installation"]["previousWorktreeHooksPath"],
+        custom_value
+    );
+    assert_eq!(
+        installed["data"]["installation"]["chainedHooksDirectory"],
+        custom_value
+    );
+    let configured = installed["data"]["installation"]["configuredHooksPath"]
+        .as_str()
+        .expect("worktree dispatcher path")
+        .to_owned();
+    assert_eq!(
+        installed["data"]["installation"]["dispatcherDirectory"],
+        configured
+    );
+    let dispatcher = PathBuf::from(&configured);
+    let state_path = dispatcher
+        .parent()
+        .expect("dispatcher parent")
+        .join("hook-installation.json");
+    assert!(dispatcher.is_dir());
+    assert!(state_path.is_file());
+    assert_eq!(
+        fixture.worktree_hooks_path(&linked).as_deref(),
+        Some(configured.as_str())
+    );
+    assert_eq!(fixture.worktree_hooks_path(&fixture.repository), None);
+
+    let main_status = json(&fixture.arlott(&["hooks", "status", "--json"]), 0);
+    assert_eq!(main_status["data"]["worktree"]["state"], "not-installed");
+    let linked_status = json(
+        &fixture.arlott_in(&linked, &["hooks", "status", "--json"]),
+        0,
+    );
+    assert_eq!(linked_status["data"]["worktree"]["state"], "installed");
+    assert_eq!(linked_status["data"]["local"]["state"], "not-installed");
+    assert_eq!(linked_status["data"]["global"]["state"], "not-installed");
+    assert_eq!(linked_status["data"]["findings"], serde_json::json!([]));
+    assert_eq!(linked_status["findings"], serde_json::json!([]));
+    assert!(
+        linked_status["data"]["existingHooks"]
+            .as_array()
+            .is_some_and(|hooks| hooks.iter().any(|hook| hook == "pre-commit"))
+    );
+    let text = fixture.arlott_in(&linked, &["hooks", "status"]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(contents(&text.stdout).contains("Worktree hooks installed"));
+    let doctor = json(
+        &fixture.arlott_in(&linked, &["hooks", "doctor", "--json"]),
+        0,
+    );
+    assert_eq!(doctor["data"]["healthy"], true);
+    assert_eq!(doctor["findings"], serde_json::json!([]));
+
+    fixture.commit_file("main.txt", "main\n");
+    assert_eq!(log_lines(&log), Vec::<String>::new());
+    fixture.commit_file_in(&linked, "linked.txt", "linked\n");
+    assert_eq!(log_lines(&log), ["worktree-custom"]);
+
+    let state_before = fs::read(&state_path).expect("worktree installation state");
+    let repeated = json(
+        &fixture.arlott_in(&linked, &["hooks", "install", "--worktree", "--json"]),
+        0,
+    );
+    assert_eq!(repeated["data"]["changed"], false);
+    assert_eq!(
+        fs::read(&state_path).expect("state unchanged"),
+        state_before
+    );
+    fixture.commit_file_in(&linked, "second.txt", "second\n");
+    assert_eq!(log_lines(&log), ["worktree-custom", "worktree-custom"]);
+
+    let uninstalled = json(
+        &fixture.arlott_in(&linked, &["hooks", "uninstall", "--worktree", "--json"]),
+        0,
+    );
+    assert_eq!(uninstalled["command"], "hooks uninstall");
+    assert_eq!(uninstalled["data"]["scope"], "worktree");
+    assert_eq!(uninstalled["data"]["removed"], true);
+    assert_eq!(uninstalled["data"]["restoredHooksPath"], custom_value);
+    assert_eq!(
+        fixture.worktree_hooks_path(&linked).as_deref(),
+        Some(custom_value.as_str())
+    );
+    assert!(!state_path.exists());
+    assert!(!dispatcher.exists());
+    fixture.commit_file_in(&linked, "third.txt", "third\n");
+    assert_eq!(
+        log_lines(&log),
+        ["worktree-custom", "worktree-custom", "worktree-custom"]
+    );
+
+    let repeated_uninstall = json(
+        &fixture.arlott_in(&linked, &["hooks", "uninstall", "--worktree", "--json"]),
+        0,
+    );
+    assert_eq!(repeated_uninstall["data"]["removed"], false);
+    assert_eq!(
+        fixture.worktree_hooks_path(&linked).as_deref(),
+        Some(custom_value.as_str())
+    );
+}
+
+#[test]
+fn worktree_doctor_and_repair_require_extension_and_fresh_digest() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    fixture.git_ok(&["config", "extensions.worktreeConfig", "true"]);
+    let installed = json(
+        &fixture.arlott(&["hooks", "install", "--worktree", "--json"]),
+        0,
+    );
+    assert_eq!(installed["data"]["scope"], "worktree");
+    assert_eq!(installed["data"]["changed"], true);
+    assert_eq!(
+        installed["data"]["installation"]["previousWorktreeHooksPath"],
+        Value::Null
+    );
+    let dispatcher = PathBuf::from(
+        installed["data"]["installation"]["dispatcherDirectory"]
+            .as_str()
+            .expect("worktree dispatcher path"),
+    );
+    let state_path = dispatcher
+        .parent()
+        .expect("dispatcher parent")
+        .join("hook-installation.json");
+    let wrapper = dispatcher.join("pre-commit");
+    let original = fs::read(&wrapper).expect("owned worktree wrapper");
+    fs::write(&wrapper, b"#!/bin/sh\nexit 9\n").expect("modified worktree wrapper");
+    fs::remove_file(dispatcher.join("commit-msg")).expect("missing worktree wrapper");
+
+    let doctor = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+    assert_eq!(doctor["data"]["healthy"], false);
+    assert_eq!(doctor["data"]["worktree"]["state"], "ownership-conflict");
+    let findings = doctor["findings"].as_array().expect("hook findings");
+    assert!(findings.iter().any(|finding| {
+        finding["ruleId"] == "hook.dispatcher_modified"
+            && finding["scope"] == "worktree"
+            && finding["severity"] == "error"
+    }));
+    assert!(findings.iter().any(|finding| {
+        finding["ruleId"] == "hook.dispatcher_missing" && finding["scope"] == "worktree"
+    }));
+    let digest = doctor["data"]["repair"]["digest"]
+        .as_str()
+        .expect("worktree repair digest")
+        .to_owned();
+    assert!(
+        doctor["data"]["repair"]["changes"]
+            .as_array()
+            .is_some_and(|changes| changes.len() == 2
+                && changes.iter().all(|change| change["scope"] == "worktree"))
+    );
+
+    let text = fixture.arlott(&["hooks", "doctor"]);
+    assert_eq!(text.status.code(), Some(1));
+    assert!(contents(&text.stdout).contains("Worktree hooks ownership-conflict"));
+    assert!(contents(&text.stdout).contains("hook.dispatcher_modified"));
+    assert!(contents(&text.stdout).contains(&format!("Repair digest {digest}")));
+
+    let stale = json(
+        &fixture.arlott(&["hooks", "repair", "--digest", "stale", "--json"]),
+        6,
+    );
+    assert_eq!(stale["diagnostics"][0]["key"], "hooks.stale_repair_plan");
+    assert_eq!(
+        fs::read(&wrapper).expect("modified wrapper preserved"),
+        b"#!/bin/sh\nexit 9\n"
+    );
+
+    let repaired = json(
+        &fixture.arlott(&["hooks", "repair", "--digest", &digest, "--json"]),
+        0,
+    );
+    assert_eq!(repaired["data"]["repaired"], true);
+    assert_eq!(repaired["data"]["healthy"], true);
+    assert_eq!(repaired["data"]["status"]["worktree"]["state"], "installed");
+    assert_eq!(
+        fs::read(&wrapper).expect("restored worktree wrapper"),
+        original
+    );
+    assert!(dispatcher.join("commit-msg").is_file());
+    let healthy = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 0);
+    assert_eq!(healthy["data"]["healthy"], true);
+    assert_eq!(healthy["findings"], serde_json::json!([]));
+
+    fixture.git_ok(&["config", "extensions.worktreeConfig", "false"]);
+    let disabled = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+    assert_eq!(disabled["data"]["worktree"]["state"], "invalid-state");
+    assert_eq!(disabled["data"]["repair"], Value::Null);
+    assert!(
+        disabled["findings"]
+            .as_array()
+            .is_some_and(|findings| findings.iter().any(|finding| finding["ruleId"]
+                == "hook.worktree_config_disabled"
+                && finding["scope"] == "worktree"))
+    );
+    assert!(state_path.is_file());
+
+    let refused_uninstall = json(
+        &fixture.arlott(&["hooks", "uninstall", "--worktree", "--json"]),
+        6,
+    );
+    assert_eq!(
+        refused_uninstall["diagnostics"][0]["key"],
+        "hooks.ownership_conflict"
+    );
+    assert!(wrapper.is_file());
+    assert!(state_path.is_file());
+
+    let refused_install = json(
+        &fixture.arlott(&["hooks", "install", "--worktree", "--json"]),
+        6,
+    );
+    assert_eq!(
+        refused_install["diagnostics"][0]["key"],
+        "hooks.worktree_config_required"
+    );
+
+    fixture.git_ok(&["config", "extensions.worktreeConfig", "true"]);
+    let uninstalled = json(
+        &fixture.arlott(&["hooks", "uninstall", "--worktree", "--json"]),
+        0,
+    );
+    assert_eq!(uninstalled["data"]["removed"], true);
+    assert_eq!(uninstalled["data"]["restoredHooksPath"], Value::Null);
+    assert!(!state_path.exists());
+    assert!(!dispatcher.exists());
 }

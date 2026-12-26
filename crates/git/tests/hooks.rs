@@ -94,10 +94,28 @@ impl Fixture {
     }
 
     fn commit_file(&self, name: &str, content: &str, message: &str) -> String {
-        fs::write(self.repository.join(name), content).expect("fixture file");
-        self.run(&["add", "--", name]);
-        self.run(&["commit", "-m", message]);
-        self.run(&["rev-parse", "HEAD"])
+        self.commit_file_in(&self.repository, name, content, message)
+    }
+
+    fn commit_file_in(&self, cwd: &Path, name: &str, content: &str, message: &str) -> String {
+        fs::write(cwd.join(name), content).expect("fixture file");
+        self.run_in(cwd, &["add", "--", name]);
+        self.run_in(cwd, &["commit", "-m", message]);
+        self.run_in(cwd, &["rev-parse", "HEAD"])
+    }
+
+    fn worktree_hooks_path(&self, cwd: &Path) -> Option<String> {
+        let output = self.git_output(cwd, &["config", "--worktree", "--get", "core.hooksPath"]);
+        match output.status.code() {
+            Some(0) => Some(
+                String::from_utf8(output.stdout)
+                    .expect("text config")
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned(),
+            ),
+            Some(1) => None,
+            other => panic!("unexpected git worktree config status {other:?}"),
+        }
     }
 
     fn local_hooks_path(&self) -> Option<String> {
@@ -1314,4 +1332,505 @@ async fn doctor_repairs_missing_dispatcher_directory_and_non_executable_wrappers
             0
         );
     }
+}
+
+#[tokio::test]
+async fn worktree_install_requires_extension_and_isolates_linked_checkout() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let linked = fixture.temp.path().join("linked checkout");
+    let linked_arg = path_slash(&linked);
+    fixture.run(&["worktree", "add", "-b", "feature/demo", &linked_arg]);
+    let log = fixture.temp.path().join("hook.log");
+    let custom = fixture.temp.path().join("worktree hooks");
+    write_hook(
+        &custom,
+        "pre-commit",
+        &append_hook_script(&log, "worktree-custom"),
+    );
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&linked, &cancel)
+        .await
+        .expect("inspect linked checkout before extension");
+
+    assert!(matches!(
+        git.install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+            .await,
+        Err(HookError::WorktreeConfigRequired)
+    ));
+    assert_eq!(fixture.local_hooks_path(), None);
+    assert!(!expected.location.git_dir.join("arlott").exists());
+
+    fixture.run(&["config", "extensions.worktreeConfig", "true"]);
+    let custom_value = path_slash(&custom);
+    fixture.run_in(
+        &linked,
+        &["config", "--worktree", "core.hooksPath", &custom_value],
+    );
+    let expected = git
+        .inspect(&linked, &cancel)
+        .await
+        .expect("inspect linked checkout after extension");
+    let installed = git
+        .install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+        .await
+        .expect("install worktree dispatcher");
+    assert!(installed.changed);
+    assert_eq!(
+        installed
+            .installation
+            .previous_worktree_hooks_path
+            .as_deref(),
+        Some(custom_value.as_str())
+    );
+    assert!(same_directory(
+        Path::new(&installed.installation.chained_hooks_directory),
+        &custom
+    ));
+    assert_eq!(
+        installed.installation.configured_hooks_path,
+        installed.installation.dispatcher_directory
+    );
+    let managed_value = installed.installation.configured_hooks_path.clone();
+    assert_eq!(
+        fixture.worktree_hooks_path(&linked).as_deref(),
+        Some(managed_value.as_str())
+    );
+    assert_eq!(fixture.worktree_hooks_path(&fixture.repository), None);
+    let state_path = expected
+        .location
+        .git_dir
+        .join("arlott")
+        .join("worktree")
+        .join("hook-installation.json");
+    assert!(state_path.is_file());
+
+    let main_expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect main checkout");
+    let main_status = git
+        .inspect_hooks(&main_expected, &cancel)
+        .await
+        .expect("inspect main hooks");
+    assert_eq!(main_status.worktree.state, HookState::NotInstalled);
+    let linked_status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("inspect linked hooks");
+    assert_eq!(linked_status.worktree.state, HookState::Installed);
+    assert_eq!(linked_status.local.state, HookState::NotInstalled);
+    assert_eq!(linked_status.global.state, HookState::NotInstalled);
+    assert!(
+        linked_status
+            .findings
+            .iter()
+            .all(|finding| finding.severity != HookSeverity::Error)
+    );
+
+    fixture.commit_file("main.txt", "main\n", "fixture: main");
+    assert_eq!(log_lines(&log), Vec::<String>::new());
+    fixture.commit_file_in(&linked, "linked.txt", "linked\n", "fixture: linked");
+    assert_eq!(log_lines(&log), ["worktree-custom"]);
+
+    let state_before = fs::read(&state_path).expect("worktree installation state");
+    let expected = git
+        .inspect(&linked, &cancel)
+        .await
+        .expect("inspect before repeat");
+    let repeated = git
+        .install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+        .await
+        .expect("repeat worktree install");
+    assert!(!repeated.changed);
+    assert_eq!(
+        fs::read(&state_path).expect("state unchanged"),
+        state_before
+    );
+    fixture.commit_file_in(&linked, "second.txt", "second\n", "fixture: second");
+    assert_eq!(log_lines(&log), ["worktree-custom", "worktree-custom"]);
+
+    let expected = git
+        .inspect(&linked, &cancel)
+        .await
+        .expect("inspect before worktree removal");
+    let removal = git
+        .uninstall_worktree_hooks(&expected, &cancel)
+        .await
+        .expect("remove worktree dispatcher");
+    assert!(removal.removed);
+    assert_eq!(
+        removal.restored_worktree_hooks_path.as_deref(),
+        Some(custom_value.as_str())
+    );
+    assert_eq!(
+        fixture.worktree_hooks_path(&linked).as_deref(),
+        Some(custom_value.as_str())
+    );
+    assert!(!state_path.exists());
+    fixture.commit_file_in(&linked, "third.txt", "third\n", "fixture: third");
+    assert_eq!(
+        log_lines(&log),
+        ["worktree-custom", "worktree-custom", "worktree-custom"]
+    );
+
+    let expected = git
+        .inspect(&linked, &cancel)
+        .await
+        .expect("inspect before repeated removal");
+    let repeated_removal = git
+        .uninstall_worktree_hooks(&expected, &cancel)
+        .await
+        .expect("repeated worktree uninstall");
+    assert!(!repeated_removal.removed);
+    assert_eq!(repeated_removal.restored_worktree_hooks_path, None);
+    assert_eq!(
+        fixture.worktree_hooks_path(&linked).as_deref(),
+        Some(custom_value.as_str())
+    );
+}
+
+#[tokio::test]
+async fn worktree_doctor_repairs_files_and_reports_disabled_extension() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    fixture.run(&["config", "extensions.worktreeConfig", "true"]);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before worktree install");
+    let installed = git
+        .install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+        .await
+        .expect("install worktree dispatcher");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after worktree install");
+    let state_path = expected
+        .location
+        .git_dir
+        .join("arlott")
+        .join("worktree")
+        .join("hook-installation.json");
+    let dispatcher = PathBuf::from(&installed.installation.dispatcher_directory);
+    let pre_commit = dispatcher.join("pre-commit");
+    let original_pre_commit = fs::read(&pre_commit).expect("worktree wrapper");
+    fs::write(&pre_commit, b"#!/bin/sh\nexit 9\n").expect("modified worktree wrapper");
+    fs::remove_file(dispatcher.join("commit-msg")).expect("missing worktree wrapper");
+
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("broken worktree status");
+    assert_eq!(status.worktree.state, HookState::OwnershipConflict);
+    assert!(status.findings.iter().any(|finding| {
+        finding.scope == HookScope::Worktree && finding.code == "hook.dispatcher_modified"
+    }));
+    assert!(status.findings.iter().any(|finding| {
+        finding.scope == HookScope::Worktree && finding.code == "hook.dispatcher_missing"
+    }));
+    let plan = status.repair.clone().expect("worktree repair plan");
+    assert_eq!(plan.changes.len(), 2);
+    assert!(
+        plan.changes
+            .iter()
+            .all(|change| change.scope == HookScope::Worktree)
+    );
+    let repaired = git
+        .apply_hook_repair(&expected, &plan, &cancel)
+        .await
+        .expect("repair worktree dispatcher");
+    assert_eq!(repaired.worktree.state, HookState::Installed);
+    assert!(repaired.repair.is_none());
+    assert_eq!(
+        fs::read(&pre_commit).expect("restored worktree wrapper"),
+        original_pre_commit
+    );
+
+    fs::write(&pre_commit, b"#!/bin/sh\nexit 8\n").expect("modified worktree wrapper again");
+    assert!(matches!(
+        git.apply_hook_repair(&expected, &plan, &cancel).await,
+        Err(HookError::StaleRepairPlan)
+    ));
+    assert_eq!(
+        fs::read(&pre_commit).expect("newer edit preserved"),
+        b"#!/bin/sh\nexit 8\n"
+    );
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("fresh worktree status");
+    let fresh_plan = status.repair.clone().expect("fresh repair plan");
+    git.apply_hook_repair(&expected, &fresh_plan, &cancel)
+        .await
+        .expect("restore newer edit");
+    assert_eq!(
+        fs::read(&pre_commit).expect("restored worktree wrapper again"),
+        original_pre_commit
+    );
+
+    let state_before = fs::read(&state_path).expect("worktree state before disabling");
+    fixture.run(&["config", "extensions.worktreeConfig", "false"]);
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect with disabled worktree config");
+    let disabled = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("disabled worktree status");
+    assert_eq!(disabled.worktree.state, HookState::InvalidState);
+    assert!(disabled.findings.iter().any(|finding| {
+        finding.scope == HookScope::Worktree && finding.code == "hook.worktree_config_disabled"
+    }));
+    assert!(disabled.repair.is_none());
+    assert!(matches!(
+        git.uninstall_worktree_hooks(&expected, &cancel).await,
+        Err(HookError::OwnershipConflict(_))
+    ));
+    assert_eq!(
+        fs::read(&state_path).expect("disabled state preserved"),
+        state_before
+    );
+    assert!(pre_commit.is_file());
+    assert!(matches!(
+        git.install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+            .await,
+        Err(HookError::WorktreeConfigRequired)
+    ));
+
+    fixture.run(&["config", "extensions.worktreeConfig", "true"]);
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after re-enabling worktree config");
+    let removal = git
+        .uninstall_worktree_hooks(&expected, &cancel)
+        .await
+        .expect("remove worktree dispatcher");
+    assert!(removal.removed);
+    assert_eq!(removal.restored_worktree_hooks_path, None);
+    assert!(!state_path.exists());
+    assert!(!dispatcher.exists());
+}
+
+#[tokio::test]
+async fn worktree_install_requires_manager_chaining_consent() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    fixture.run(&["config", "extensions.worktreeConfig", "true"]);
+    let log = fixture.temp.path().join("manager.log");
+    let husky = fixture.repository.join(".husky");
+    write_hook(
+        &husky,
+        "pre-commit",
+        &append_hook_script(&log, "husky-pre-commit"),
+    );
+    let husky_value = path_slash(&husky);
+    fixture.run(&["config", "--worktree", "core.hooksPath", &husky_value]);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before worktree manager install");
+    assert!(matches!(
+        git.install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+            .await,
+        Err(HookError::ExistingManagerConflict(list)) if list.contains("husky")
+    ));
+    assert_eq!(
+        fixture.worktree_hooks_path(&fixture.repository).as_deref(),
+        Some(husky_value.as_str())
+    );
+    assert!(!expected.location.git_dir.join("arlott").exists());
+
+    let options = HookInstallOptions::chain([HookManager::Husky]);
+    let installed = git
+        .install_worktree_hooks(&expected, &options, &cancel)
+        .await
+        .expect("install worktree dispatcher with consent");
+    assert!(installed.changed);
+    assert!(same_directory(
+        Path::new(&installed.installation.chained_hooks_directory),
+        &husky
+    ));
+    fixture.commit_file("one.txt", "one\n", "fixture: one");
+    assert_eq!(log_lines(&log), ["husky-pre-commit"]);
+
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after worktree manager install");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("inspect worktree manager status");
+    assert_eq!(status.worktree.state, HookState::Installed);
+    assert!(
+        status
+            .managers
+            .iter()
+            .any(|manager| manager.manager == HookManager::Husky)
+    );
+    let removal = git
+        .uninstall_worktree_hooks(&expected, &cancel)
+        .await
+        .expect("remove worktree manager dispatcher");
+    assert!(removal.removed);
+    assert_eq!(
+        removal.restored_worktree_hooks_path.as_deref(),
+        Some(husky_value.as_str())
+    );
+    assert_eq!(
+        fixture.worktree_hooks_path(&fixture.repository).as_deref(),
+        Some(husky_value.as_str())
+    );
+}
+
+#[tokio::test]
+async fn worktree_uninstall_preserves_external_configuration_and_dispatcher_edits() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    fixture.run(&["config", "extensions.worktreeConfig", "true"]);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before worktree install");
+    let installed = git
+        .install_worktree_hooks(&expected, &HookInstallOptions::default(), &cancel)
+        .await
+        .expect("install worktree dispatcher");
+    let dispatcher = PathBuf::from(&installed.installation.dispatcher_directory);
+    let state_path = expected
+        .location
+        .git_dir
+        .join("arlott")
+        .join("worktree")
+        .join("hook-installation.json");
+    let wrapper = dispatcher.join("pre-commit");
+    let original_wrapper = fs::read(&wrapper).expect("owned worktree wrapper");
+    let original_state = fs::read(&state_path).expect("worktree state");
+
+    fs::write(&wrapper, b"#!/bin/sh\nexit 5\n").expect("external wrapper edit");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after wrapper edit");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("modified worktree status");
+    assert_eq!(status.worktree.state, HookState::OwnershipConflict);
+    assert!(status.findings.iter().any(|finding| {
+        finding.scope == HookScope::Worktree && finding.code == "hook.dispatcher_modified"
+    }));
+    assert!(matches!(
+        git.uninstall_worktree_hooks(&expected, &cancel).await,
+        Err(HookError::OwnershipConflict(_))
+    ));
+    assert_eq!(
+        fs::read(&wrapper).expect("external wrapper edit preserved"),
+        b"#!/bin/sh\nexit 5\n"
+    );
+    assert_eq!(
+        fs::read(&state_path).expect("state preserved after wrapper edit"),
+        original_state
+    );
+    let plan = status.repair.expect("worktree repair plan");
+    git.apply_hook_repair(&expected, &plan, &cancel)
+        .await
+        .expect("repair worktree wrapper");
+    assert_eq!(
+        fs::read(&wrapper).expect("restored worktree wrapper"),
+        original_wrapper
+    );
+
+    let unexpected = dispatcher.join("post-applypatch");
+    fs::write(&unexpected, b"#!/bin/sh\nexit 0\n").expect("unexpected dispatcher file");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after unexpected entry");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("unexpected worktree entry status");
+    assert_eq!(status.worktree.state, HookState::OwnershipConflict);
+    assert!(status.findings.iter().any(|finding| {
+        finding.scope == HookScope::Worktree && finding.code == "hook.dispatcher_unexpected"
+    }));
+    assert!(status.repair.is_none());
+    assert!(matches!(
+        git.uninstall_worktree_hooks(&expected, &cancel).await,
+        Err(HookError::OwnershipConflict(_))
+    ));
+    assert!(unexpected.is_file());
+    assert_eq!(
+        fs::read(&state_path).expect("state preserved after unexpected entry"),
+        original_state
+    );
+    fs::remove_file(&unexpected).expect("remove unexpected entry");
+
+    let external = fixture.temp.path().join("external worktree hooks");
+    fs::create_dir(&external).expect("external hooks directory");
+    let external_value = path_slash(&external);
+    fixture.run(&["config", "--worktree", "core.hooksPath", &external_value]);
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after external config change");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("externally changed worktree status");
+    assert_eq!(status.worktree.state, HookState::OwnershipConflict);
+    assert!(status.findings.iter().any(|finding| {
+        finding.scope == HookScope::Worktree && finding.code == "hook.config_changed"
+    }));
+    assert!(status.repair.is_none());
+    assert!(matches!(
+        git.uninstall_worktree_hooks(&expected, &cancel).await,
+        Err(HookError::OwnershipConflict(_))
+    ));
+    assert_eq!(
+        fixture.worktree_hooks_path(&fixture.repository).as_deref(),
+        Some(external_value.as_str())
+    );
+    assert_eq!(
+        fs::read(&state_path).expect("state preserved after config change"),
+        original_state
+    );
+    assert!(wrapper.is_file());
+
+    fixture.run(&[
+        "config",
+        "--worktree",
+        "core.hooksPath",
+        &installed.installation.configured_hooks_path,
+    ]);
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after restoring worktree config");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("restored worktree status");
+    assert_eq!(status.worktree.state, HookState::Installed);
+    let removal = git
+        .uninstall_worktree_hooks(&expected, &cancel)
+        .await
+        .expect("remove worktree dispatcher");
+    assert!(removal.removed);
+    assert_eq!(removal.restored_worktree_hooks_path, None);
+    assert!(!state_path.exists());
+    assert!(!dispatcher.exists());
 }

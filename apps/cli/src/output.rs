@@ -249,6 +249,11 @@ impl Diagnostic {
                     "Existing hook managers require explicit chaining consent: {managers}. Pass --chain for each detected manager."
                 ),
             ),
+            HookError::WorktreeConfigRequired => (
+                6,
+                "hooks.worktree_config_required",
+                "Worktree hook installation requires extensions.worktreeConfig=true. Run `git config extensions.worktreeConfig true` and retry.".into(),
+            ),
             HookError::GlobalConsentRequired => (
                 4,
                 "hooks.global_consent_required",
@@ -678,6 +683,7 @@ impl Report {
 fn hook_scope_name(scope: HookScope) -> &'static str {
     match scope {
         HookScope::Local => "local",
+        HookScope::Worktree => "worktree",
         HookScope::Global => "global",
     }
 }
@@ -698,11 +704,14 @@ fn write_hooks_text(
 ) -> io::Result<()> {
     match command {
         "hooks status" | "hooks doctor" => {
-            for scope in ["local", "global"] {
+            for (scope, label) in [
+                ("local", "Local"),
+                ("worktree", "Worktree"),
+                ("global", "Global"),
+            ] {
                 writeln!(
                     writer,
-                    "{} hooks {}",
-                    if scope == "local" { "Local" } else { "Global" },
+                    "{label} hooks {}",
                     data[scope]["state"].as_str().unwrap_or("unknown")
                 )?;
                 if let Some(value) = data[scope]["dispatcherDirectory"].as_str() {
@@ -796,6 +805,7 @@ fn write_hooks_text(
             }
             if let Some(previous) = data["installation"]["previousLocalHooksPath"]
                 .as_str()
+                .or_else(|| data["installation"]["previousWorktreeHooksPath"].as_str())
                 .or_else(|| data["installation"]["previousGlobalHooksPath"].as_str())
             {
                 writeln!(writer, "Previous hooks path {previous:?}")?;

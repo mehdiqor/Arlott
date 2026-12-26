@@ -17,6 +17,7 @@ pub use hooks::{
     GlobalHookRemovalOutcome, HookError, HookFile, HookFinding, HookInstallOptions,
     HookInstallOutcome, HookInstallation, HookManager, HookRemovalOutcome, HookRepairChange,
     HookRepairPlan, HookScope, HookScopeStatus, HookSeverity, HookState, HookStatus,
+    WorktreeHookInstallOutcome, WorktreeHookInstallation, WorktreeHookRemovalOutcome,
 };
 pub use process::ProcessError;
 use std::{

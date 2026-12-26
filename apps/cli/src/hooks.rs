@@ -5,7 +5,7 @@ use crate::{
 use arlott_git::{
     CancellationToken, Git, GlobalHookConsent, GlobalHookInstallation, HookError, HookFile,
     HookFinding, HookInstallOptions, HookInstallation, HookManager, HookRepairPlan, HookScope,
-    HookSeverity, HookState, HookStatus,
+    HookSeverity, HookState, HookStatus, WorktreeHookInstallation,
 };
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -24,6 +24,9 @@ enum Action {
         /// Install into the user-global Git configuration.
         #[arg(long)]
         global: bool,
+        /// Install into this checkout's worktree Git configuration.
+        #[arg(long, conflicts_with = "global")]
+        worktree: bool,
         /// Explicitly consent to changing global Git configuration.
         #[arg(long)]
         consent_global: bool,
@@ -36,6 +39,9 @@ enum Action {
         /// Remove the user-global dispatcher.
         #[arg(long)]
         global: bool,
+        /// Remove this checkout's worktree dispatcher.
+        #[arg(long, conflicts_with = "global")]
+        worktree: bool,
     },
     /// Show hook ownership, managers and existing hooks.
     Status,
@@ -101,6 +107,7 @@ async fn execute(
     match action {
         Action::Install {
             global,
+            worktree,
             consent_global,
             chain,
         } => {
@@ -112,7 +119,8 @@ async fn execute(
             }
             if global && !chain.is_empty() {
                 return Err(Diagnostic::invocation(
-                    "--chain only applies to repository-local hook installation.".into(),
+                    "--chain only applies to repository-local or worktree hook installation."
+                        .into(),
                 ));
             }
             if global {
@@ -139,6 +147,18 @@ async fn execute(
                 .await
                 .map_err(commit::git_diagnostic)?;
             let options = HookInstallOptions::chain(chain.into_iter().map(HookManager::from));
+            if worktree {
+                let outcome = git
+                    .install_worktree_hooks(&snapshot, &options, cancel)
+                    .await
+                    .map_err(Diagnostic::hooks)?;
+                let data = json!({
+                    "scope": "worktree",
+                    "changed": outcome.changed,
+                    "installation": worktree_installation_data(&outcome.installation),
+                });
+                return Ok(Report::Structured { command, data });
+            }
             let outcome = git
                 .install_hooks_with_options(&snapshot, &options, cancel)
                 .await
@@ -150,7 +170,7 @@ async fn execute(
             });
             Ok(Report::Structured { command, data })
         }
-        Action::Uninstall { global } => {
+        Action::Uninstall { global, worktree } => {
             if global {
                 let outcome = git
                     .uninstall_global_hooks(directory, cancel)
@@ -167,6 +187,18 @@ async fn execute(
                 .inspect(directory, cancel)
                 .await
                 .map_err(commit::git_diagnostic)?;
+            if worktree {
+                let outcome = git
+                    .uninstall_worktree_hooks(&snapshot, cancel)
+                    .await
+                    .map_err(Diagnostic::hooks)?;
+                let data = json!({
+                    "scope": "worktree",
+                    "removed": outcome.removed,
+                    "restoredHooksPath": outcome.restored_worktree_hooks_path,
+                });
+                return Ok(Report::Structured { command, data });
+            }
             let outcome = git
                 .uninstall_hooks(&snapshot, cancel)
                 .await
@@ -241,6 +273,7 @@ fn status_data(status: &HookStatus) -> Value {
     json!({
         "healthy": !status.has_errors(),
         "local": scope_status_data(&status.local),
+        "worktree": scope_status_data(&status.worktree),
         "global": scope_status_data(&status.global),
         "managers": status
             .managers
@@ -310,6 +343,17 @@ fn local_installation_data(installation: &HookInstallation) -> Value {
     })
 }
 
+fn worktree_installation_data(installation: &WorktreeHookInstallation) -> Value {
+    json!({
+        "version": installation.version,
+        "configuredHooksPath": &installation.configured_hooks_path,
+        "previousWorktreeHooksPath": &installation.previous_worktree_hooks_path,
+        "chainedHooksDirectory": &installation.chained_hooks_directory,
+        "dispatcherDirectory": &installation.dispatcher_directory,
+        "files": files_data(&installation.files),
+    })
+}
+
 fn global_installation_data(installation: &GlobalHookInstallation) -> Value {
     json!({
         "version": installation.version,
@@ -335,6 +379,7 @@ fn files_data(files: &[HookFile]) -> Vec<Value> {
 fn hook_scope(scope: HookScope) -> &'static str {
     match scope {
         HookScope::Local => "local",
+        HookScope::Worktree => "worktree",
         HookScope::Global => "global",
     }
 }
