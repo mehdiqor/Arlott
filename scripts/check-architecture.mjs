@@ -8,6 +8,7 @@ const allowedDependencies = new Map([
   ['apps/cli/Cargo.toml', ['crates/application/Cargo.toml', 'crates/config/Cargo.toml', 'crates/domain/Cargo.toml', 'crates/git/Cargo.toml', 'crates/manifests/Cargo.toml', 'crates/security/Cargo.toml']],
   ['crates/manifests/Cargo.toml', ['crates/application/Cargo.toml', 'crates/domain/Cargo.toml']],
   ['crates/security/Cargo.toml', ['crates/application/Cargo.toml']],
+  ['crates/storage/Cargo.toml', ['crates/application/Cargo.toml', 'crates/domain/Cargo.toml']],
   ['crates/config/Cargo.toml', ['crates/application/Cargo.toml', 'crates/domain/Cargo.toml']],
 ]);
 
@@ -16,6 +17,7 @@ const allowedRegistryDependencies = new Map([
   ['arlott-application', new Set(['secrecy'])],
   ['arlott-manifests', new Set(['roxmltree', 'serde', 'serde_json', 'semver', 'thiserror', 'toml'])],
   ['arlott-security', new Set(['keyring', 'regex', 'rustix', 'secrecy', 'serde', 'serde_json', 'sha2', 'tempfile', 'thiserror', 'url'])],
+  ['arlott-storage', new Set(['rusqlite', 'tempfile', 'thiserror'])],
   ['arlott', new Set(['clap', 'serde_json', 'tempfile', 'tokio'])],
   ['arlott-config', new Set(['jiff', 'jsonschema', 'serde', 'serde_json', 'sha2', 'thiserror', 'yaml-rust2'])],
   ['arlott-git', new Set(['command-group', 'gix', 'tempfile', 'thiserror', 'tokio', 'tokio-util'])],

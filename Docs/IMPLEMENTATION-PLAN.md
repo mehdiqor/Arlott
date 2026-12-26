@@ -45,6 +45,7 @@ Establish the safety boundary before any automatic writes.
   - Local acceptance checks passed. Linux CI failed because the fixture passed the debug Arlott binary, which exceeded the manifest file limit. The corrected fixture executable passed the [Linux rerun](https://github.com/mehdiqor/Arlott/actions/runs/50917477638/job/157177487048). A protected-store fixture checks expiry, revocation, cancelled grants, changed scripts and dependencies, symlink retargeting, repository replacement and credential canaries. The CLI integration fixture checks actual manifest output. Native broker round-trips remain part of supported-host qualification. [Trust evidence](knowledge/content-bound-trust.md).
 - [ ] **T10 · Create SQLite migrations, journal and compare-and-swap updates.** R16 · Requires T04.
   - Upgrade a populated prior fixture. Crash during a transaction and recover one valid revision.
+  - Partial. Local schema upgrades with a recoverable backup, event journal, state transitions and compare-and-swap appends pass `cargo test -p arlott-storage --locked` on Windows x64. Remote identity and checkpoint schema remain pending T04 provider evidence. [Journal evidence](knowledge/sqlite-journal-migrations.md).
 - [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.
   - Kill before and after each local write. Rerun without duplicate effects. Preserve user edits.
 - [ ] **T12 · Install owned dispatchers and recovery-aware removal.** R10 · Requires T09, T11.

@@ -4,6 +4,7 @@ pub mod git;
 pub mod graph;
 pub mod history;
 pub mod inspection;
+pub mod journal;
 pub mod monorepo;
 pub mod release;
 pub mod security;

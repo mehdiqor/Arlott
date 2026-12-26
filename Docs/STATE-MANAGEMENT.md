@@ -27,7 +27,7 @@ Use a per-user database under the OS application state directory, outside the ch
 | Reservation | Resource key, owner, generation, lease expiry, heartbeat |
 | Observation cache | Remote identity, principal, object and revision, result, expiry |
 
-Apply ordered schema upgrades in a transaction with a recoverable backup. A newer unsupported schema opens for diagnostics only. Test upgrades from every supported version with paused operations. Keep transactions short, bound busy retries and never hold a transaction across a network call or user prompt. See [SQLite transaction semantics](https://www.sqlite.org/lang_transaction.html).
+Apply ordered schema upgrades in a transaction with a recoverable backup. A newer unsupported schema opens for diagnostics only. Test upgrades from every supported version with paused operations. Keep transactions short, bound busy retries and never hold a transaction across a network call or user prompt. See [SQLite transaction semantics](https://www.sqlite.org/lang_transaction.html) and the [current journal implementation](knowledge/sqlite-journal-migrations.md).
 
 ## State transitions
 

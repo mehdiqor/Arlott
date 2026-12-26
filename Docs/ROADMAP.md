@@ -8,10 +8,10 @@
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
 | Implementation | **13 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | None. T35 · R19 verified. |
-| Next ready | No unblocked task. T36 now waits for T15. |
+| Active development | T10 partial · local SQLite journal verified; provider-dependent schema pending T04. |
+| Next ready | No unblocked task. T36 waits for T15; T10 keeps its T04 dependency. |
 | Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency. T36 needs T15 before desktop workflow integration can start. |
-| Latest update | Reconciled the T34 graph branches around the T35 desktop interface and verified batched reftable history on macOS ARM64. The packed 100k reftable fixture returned the first 100 rows in 1.15 s on repeat. [Graph evidence](knowledge/pinned-graph-history.md#consequences-and-verification). |
+| Latest update | T10 local schema migrations with backup, event journal and compare-and-swap passed storage tests, including upgrade and crash recovery. [Journal evidence](knowledge/sqlite-journal-migrations.md). The T34 graph branches were reconciled around the T35 desktop interface with batched reftable history verified on macOS ARM64. [Graph evidence](knowledge/pinned-graph-history.md#consequences-and-verification). |
 
 ## Project preparation
 
