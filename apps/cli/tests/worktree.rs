@@ -75,15 +75,22 @@ impl Fixture {
         self.git_ok(&["rev-parse", "HEAD"])
     }
 
-    fn arlott_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_arlott"))
+    fn arlott_command(&self, cwd: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arlott"));
+        command
             .current_dir(cwd)
+            .env("ARLOTT_STATE_DIR", self.base.join("state"))
             .env("HOME", &self.base)
             .env("USERPROFILE", &self.base)
             .env("XDG_CONFIG_HOME", &self.base)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn arlott_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.arlott_command(cwd)
             .args(args)
             .output()
             .expect("run Arlott")
@@ -269,18 +276,27 @@ fn worktree_open_previews_creates_and_preserves_a_dirty_sibling() {
     assert_eq!(list["command"], "worktree list");
     assert_eq!(list["data"]["worktrees"].as_array().map(Vec::len), Some(3));
     let feature = worktree_by_branch(&list, "feature/demo");
-    assert_eq!(feature["path"], feature_arg);
+    let listed_feature = feature["path"].as_str().expect("listed path");
+    assert_eq!(
+        fs::canonicalize(listed_feature).expect("resolve Git path"),
+        fs::canonicalize(&feature_path).expect("resolve fixture path")
+    );
     assert_eq!(feature["head"], base);
     assert_eq!(feature["locked"], false);
     assert_eq!(feature["prunable"], false);
     assert_eq!(
-        worktree_by_branch(&list, "hotfix/urgent")["path"],
-        hotfix_arg
+        fs::canonicalize(
+            worktree_by_branch(&list, "hotfix/urgent")["path"]
+                .as_str()
+                .expect("listed hotfix")
+        )
+        .expect("resolve Git path"),
+        fs::canonicalize(&hotfix_path).expect("resolve fixture path")
     );
     let text = fixture.arlott(&["worktree", "list"]);
     assert_eq!(text.status.code(), Some(0));
     let text = contents(&text.stdout);
-    assert!(text.contains(feature_arg));
+    assert!(text.contains(listed_feature));
     assert!(text.contains("feature/demo"));
     assert!(text.contains("hotfix/urgent"));
 
@@ -560,6 +576,14 @@ fn worktree_prune_previews_and_removes_only_stale_registrations() {
     let unrelated = fixture.base.join("keep");
     fs::create_dir(&unrelated).expect("unrelated directory");
     fs::write(unrelated.join("user.txt"), "keep\n").expect("unrelated file");
+    let registered = json(&fixture.arlott(&["worktree", "list", "--json"]), 0);
+    let registered_path = worktree_by_branch(&registered, "feature/stale")["path"]
+        .as_str()
+        .expect("listed path");
+    assert_eq!(
+        fs::canonicalize(registered_path).expect("resolve Git path"),
+        fs::canonicalize(&stale_path).expect("resolve fixture path")
+    );
     fs::remove_dir_all(&stale_path).expect("remove stale checkout directory");
 
     let preview = json(&fixture.arlott(&["worktree", "prune", "--json"]), 0);
@@ -570,10 +594,10 @@ fn worktree_prune_previews_and_removes_only_stale_registrations() {
         .as_array()
         .expect("prunable registrations");
     assert_eq!(prunable.len(), 1);
-    assert_eq!(prunable[0]["path"], stale_arg);
+    assert_eq!(prunable[0]["path"], registered_path);
     assert_eq!(prunable[0]["prunable"], true);
     let listed = fixture.git_ok(&["worktree", "list", "--porcelain"]);
-    assert!(listed.contains(stale_arg));
+    assert!(listed.contains(registered_path));
 
     let pruned = json(
         &fixture.arlott(&["worktree", "prune", "--confirm", "--json"]),
@@ -585,13 +609,13 @@ fn worktree_prune_previews_and_removes_only_stale_registrations() {
         .as_array()
         .expect("pruned registrations");
     assert_eq!(pruned_registrations.len(), 1);
-    assert_eq!(pruned_registrations[0]["path"], stale_arg);
+    assert_eq!(pruned_registrations[0]["path"], registered_path);
     assert!(
         pruned["data"]["worktrees"]
             .as_array()
             .expect("remaining worktrees")
             .iter()
-            .all(|worktree| worktree["path"].as_str() != Some(stale_arg))
+            .all(|worktree| worktree["path"].as_str() != Some(registered_path))
     );
     assert!(!stale_path.exists());
     assert_eq!(
@@ -599,7 +623,7 @@ fn worktree_prune_previews_and_removes_only_stale_registrations() {
         "keep\n"
     );
     let listed = fixture.git_ok(&["worktree", "list", "--porcelain"]);
-    assert!(!listed.contains(stale_arg));
+    assert!(!listed.contains(registered_path));
 
     let text = fixture.arlott(&["worktree", "prune"]);
     assert_eq!(text.status.code(), Some(0));
@@ -611,5 +635,336 @@ fn worktree_prune_previews_and_removes_only_stale_registrations() {
     assert_eq!(
         repeated["data"]["prunedRegistrations"],
         serde_json::json!([])
+    );
+}
+
+#[test]
+fn workflow_approves_hotfix_and_cleanup_with_durable_registry_receipts() {
+    use arlott_application::{execution::StepStatus, git::ObjectId};
+    use arlott_domain::operation::OperationState;
+    use arlott_storage::Storage;
+
+    let fixture = Fixture::new();
+    let head = fixture.commit_file("base.txt", "base\n");
+    fixture.git_ok(&["branch", "develop"]);
+    let root = fixture.base.join("managed worktrees");
+    fs::create_dir(&root).expect("worktree root");
+    let feature = root.join("feature");
+    fixture.git_ok(&["worktree", "add", "-b", "feature/dirty", path_str(&feature)]);
+    fs::write(feature.join("base.txt"), "staged change\n").expect("change feature");
+    fixture.git_ok_in(&feature, &["add", "base.txt"]);
+    fs::write(feature.join("notes"), "keep these\n").expect("feature notes");
+    let status_before = fixture.git_ok_in(&feature, &["status", "--porcelain"]);
+    let index_before = fixture.git_ok_in(&feature, &["show", ":base.txt"]);
+
+    let config = fixture.base.join("policy.yaml");
+    fs::write(&config, "version: 1\nworkflow: {profile: gitflow}\n").expect("fixture policy");
+    let hotfix = root.join("hotfix");
+    let start = [
+        "--json",
+        "workflow",
+        "start",
+        "hotfix.start",
+        "--config",
+        path_str(&config),
+        "--target",
+        "hotfix/urgent",
+        "--root",
+        path_str(&root),
+        "--path",
+        path_str(&hotfix),
+    ];
+    let db = fixture.base.join("state").join("operations.sqlite3");
+    let preview = json(&fixture.arlott(&start), 0)["data"].clone();
+    let digest = preview["bindingDigest"].as_str().expect("approval digest");
+    let id = preview["worktreeId"].as_str().expect("worktree ID");
+    assert_eq!(preview["head"], head);
+    assert_eq!(preview["preview"], true);
+    assert!(!db.exists());
+    assert!(!hotfix.exists());
+    let mut approve = start.to_vec();
+    approve.extend(["--approve", "changed"]);
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "workflow.approval_changed"
+    );
+    assert!(!db.exists());
+    assert!(!hotfix.exists());
+
+    approve.pop();
+    approve.push(digest);
+    let common = fixture.repository.join(".git");
+    let lock = arlott_git::lock_worktree_mutation(&common).expect("hold repository lock");
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "worktree.busy"
+    );
+    assert!(!db.exists());
+    drop(lock);
+
+    let applied = json(&fixture.arlott(&approve), 0)["data"].clone();
+    assert_eq!(applied["preview"], false);
+    assert_eq!(applied["worktreeId"], id);
+    assert_eq!(fixture.git_ok_in(&hotfix, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fixture.git_ok_in(&feature, &["status", "--porcelain"]),
+        status_before
+    );
+    assert_eq!(
+        fixture.git_ok_in(&feature, &["show", ":base.txt"]),
+        index_before
+    );
+    assert!(
+        fixture
+            .git_ok(&["worktree", "list", "--porcelain"])
+            .lines()
+            .all(|line| !line.starts_with("locked"))
+    );
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["worktreeId"], id);
+
+    let store = Storage::open_read_only(&db).expect("read workflow database");
+    let record = store
+        .worktree(id)
+        .expect("read registry")
+        .expect("registered hotfix");
+    assert_eq!(record.local_path, path_str(&hotfix));
+    assert_eq!(
+        record
+            .last_head
+            .as_deref()
+            .and_then(ObjectId::from_hex)
+            .expect("registered HEAD")
+            .as_str(),
+        head
+    );
+    assert_eq!(
+        store
+            .operation(digest)
+            .expect("read operation")
+            .expect("open operation")
+            .state,
+        OperationState::Completed
+    );
+    assert_eq!(
+        store
+            .step(digest, "open-worktree")
+            .expect("read step")
+            .expect("applied step")
+            .status,
+        StepStatus::Applied
+    );
+    drop(store);
+
+    let clean = [
+        "--json",
+        "workflow",
+        "cleanup",
+        id,
+        "--config",
+        path_str(&config),
+    ];
+    let cleanup = json(&fixture.arlott(&clean), 0)["data"].clone();
+    let cleanup_digest = cleanup["bindingDigest"].as_str().expect("cleanup approval");
+    let mut confirm = clean.to_vec();
+    confirm.extend(["--approve", cleanup_digest]);
+    fs::write(hotfix.join("scratch.txt"), "keep me\n").expect("untracked hotfix file");
+    assert_eq!(
+        json(&fixture.arlott(&confirm), 6)["diagnostics"][0]["details"]["blockers"][0],
+        "dirty"
+    );
+    assert!(hotfix.join("scratch.txt").exists());
+    fs::remove_file(hotfix.join("scratch.txt")).expect("remove fixture file");
+    fixture.git_ok(&["worktree", "lock", path_str(&hotfix)]);
+    assert_eq!(
+        json(&fixture.arlott(&confirm), 6)["diagnostics"][0]["details"]["blockers"][0],
+        "locked"
+    );
+    fixture.git_ok(&["worktree", "unlock", path_str(&hotfix)]);
+
+    assert_eq!(json(&fixture.arlott(&confirm), 0)["data"]["preview"], false);
+    assert!(!hotfix.exists());
+    assert_eq!(fixture.git_ok(&["rev-parse", "hotfix/urgent"]), head);
+    assert_eq!(
+        fixture.git_ok_in(&feature, &["status", "--porcelain"]),
+        status_before
+    );
+    let store = Storage::open_read_only(db).expect("read workflow database");
+    assert!(store.worktree(id).expect("read registry").is_none());
+    assert_eq!(
+        store
+            .step(cleanup_digest, "remove-worktree")
+            .expect("read step")
+            .expect("applied step")
+            .status,
+        StepStatus::Applied
+    );
+    assert_eq!(json(&fixture.arlott(&confirm), 0)["data"]["preview"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn workflow_adopts_worktree_effects_after_process_exit_without_duplicate_writes() {
+    use arlott_application::execution::StepStatus;
+    use arlott_storage::Storage;
+    use std::{
+        env,
+        os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    };
+
+    let fixture = Fixture::new();
+    let head = fixture.commit_file("base.txt", "base\n");
+    fixture.git_ok(&["branch", "develop"]);
+    let root = fixture.base.join("worktrees");
+    fs::create_dir(&root).expect("worktree root");
+    let config = fixture.base.join("policy.yaml");
+    fs::write(&config, "version: 1\nworkflow: {profile: gitflow}\n").expect("fixture policy");
+    let path = root.join("hotfix");
+    let start = [
+        "--json",
+        "workflow",
+        "start",
+        "hotfix.start",
+        "--config",
+        path_str(&config),
+        "--target",
+        "hotfix/recover",
+        "--root",
+        path_str(&root),
+        "--path",
+        path_str(&path),
+    ];
+    let preview = json(&fixture.arlott(&start), 0);
+    let operation = preview["data"]["operationId"]
+        .as_str()
+        .expect("operation ID");
+    let digest = preview["data"]["bindingDigest"]
+        .as_str()
+        .expect("approval digest");
+    let mut approve = start.to_vec();
+    approve.extend(["--approve", digest]);
+
+    let bin = fixture.base.join("fixture bin");
+    fs::create_dir(&bin).expect("bin directory");
+    let proxy = bin.join("git");
+    fs::write(
+        &proxy,
+        r#"#!/bin/sh
+if [ "$5" = worktree ] && [ "$6" = "$ARLOTT_FIXTURE_EFFECT" ]; then
+    if [ "$ARLOTT_FIXTURE_CRASH" = after ]; then
+        "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+    fi
+    kill -KILL "$PPID"
+    exit 0
+fi
+exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
+"#,
+    )
+    .expect("fixture Git proxy");
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o700)).expect("executable fixture");
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("locate Git");
+    assert!(git.status.success());
+    let prefix = env::join_paths(std::iter::once(bin).chain(env::split_paths(
+        &env::var_os("PATH").expect("fixture PATH"),
+    )))
+    .expect("prefixed PATH");
+    let crash = |args: &[&str], effect: &str, point: &str| {
+        let output = fixture
+            .arlott_command(&fixture.repository)
+            .env("PATH", &prefix)
+            .env("ARLOTT_FIXTURE_REAL_GIT", contents(&git.stdout).trim())
+            .env("ARLOTT_FIXTURE_EFFECT", effect)
+            .env("ARLOTT_FIXTURE_CRASH", point)
+            .args(args)
+            .output()
+            .expect("run interrupted workflow");
+        assert_eq!(
+            output.status.signal(),
+            Some(9),
+            "{}",
+            contents(&output.stdout)
+        );
+    };
+    let db = fixture.base.join("state").join("operations.sqlite3");
+    crash(&approve, "add", "before");
+    assert!(!path.exists());
+    assert_eq!(fixture.git_ok(&["branch", "--list", "hotfix/recover"]), "");
+    crash(&approve, "add", "after");
+    assert_eq!(fixture.git_ok_in(&path, &["rev-parse", "HEAD"]), head);
+    let store = Storage::open_read_only(&db).expect("inspect interrupted state");
+    assert!(
+        store
+            .worktree(operation)
+            .expect("worktree registry")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .step(operation, "open-worktree")
+            .expect("step lookup")
+            .expect("prepared step")
+            .status,
+        StepStatus::Prepared
+    );
+    drop(store);
+    assert_eq!(
+        json(&fixture.arlott(&approve), 0)["data"]["worktreeId"],
+        operation
+    );
+    assert_eq!(
+        fixture
+            .git_ok(&["branch", "--list", "hotfix/recover"])
+            .lines()
+            .count(),
+        1
+    );
+    assert!(
+        fixture
+            .git_ok(&["worktree", "list", "--porcelain"])
+            .lines()
+            .all(|line| !line.starts_with("locked"))
+    );
+
+    let cleanup = [
+        "--json",
+        "workflow",
+        "cleanup",
+        operation,
+        "--config",
+        path_str(&config),
+    ];
+    let preview = json(&fixture.arlott(&cleanup), 0);
+    let digest = preview["data"]["bindingDigest"]
+        .as_str()
+        .expect("cleanup approval");
+    let mut approve = cleanup.to_vec();
+    approve.extend(["--approve", digest]);
+    crash(&approve, "remove", "after");
+    assert!(!path.exists());
+    let store = Storage::open_read_only(&db).expect("inspect interrupted state");
+    assert!(
+        store
+            .worktree(operation)
+            .expect("worktree registry")
+            .is_some()
+    );
+    drop(store);
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["preview"], false);
+    let store = Storage::open_read_only(db).expect("inspect completed state");
+    assert!(
+        store
+            .worktree(operation)
+            .expect("worktree registry")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .step(digest, "remove-worktree")
+            .expect("step lookup")
+            .expect("completed step")
+            .status,
+        StepStatus::Applied
     );
 }

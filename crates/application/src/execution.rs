@@ -2,6 +2,7 @@
 
 use crate::journal::{EventRecord, Journal, JournalError, NewEvent, NewOperation, OperationRecord};
 use crate::workflow::{self, Effect};
+use crate::worktree::WorktreeChange;
 use arlott_domain::execution::ExecutionMode;
 use arlott_domain::operation::OperationState;
 use arlott_domain::workflow::Step as WorkflowStep;
@@ -110,6 +111,13 @@ pub trait ExecutionStore: Journal {
     fn steps(&self, operation_id: &str) -> Result<Vec<StepRecord>, JournalError>;
     fn prepare_step(&mut self, preparation: &StepPreparation) -> Result<StepRecord, JournalError>;
     fn finish_step(&mut self, result: &StepResultUpdate) -> Result<StepRecord, JournalError>;
+    fn finish_worktree_step(
+        &mut self,
+        _result: &StepResultUpdate,
+        _change: &WorktreeChange,
+    ) -> Result<StepRecord, JournalError> {
+        Err(JournalError::Unavailable)
+    }
     fn acquire_reservation(
         &mut self,
         request: &ReservationRequest,
@@ -551,6 +559,7 @@ pub enum EffectError {
     Cancelled,
     Conflict,
     Unavailable,
+    Unconfirmed,
     Failed,
 }
 
@@ -560,6 +569,9 @@ impl fmt::Display for EffectError {
             Self::Cancelled => "the effect was cancelled",
             Self::Conflict => "the observed state conflicts with the intent",
             Self::Unavailable => "the effect adapter is unavailable",
+            Self::Unconfirmed => {
+                "the write outcome is unconfirmed; retry the same approval to reconcile it"
+            }
             Self::Failed => "the effect failed",
         })
     }
@@ -573,6 +585,9 @@ pub trait LocalEffects {
     ) -> Result<EffectDraft, EffectError>;
     fn observe(&mut self, intent: &EffectIntent) -> Result<EffectObservation, EffectError>;
     fn apply(&mut self, intent: &EffectIntent) -> Result<String, EffectError>;
+    fn worktree_change(&self, _intent: &EffectIntent) -> Option<WorktreeChange> {
+        None
+    }
 }
 
 pub trait Cancellation {
@@ -1008,14 +1023,7 @@ fn run_step<S: ExecutionStore, E: LocalEffects, C: Cancellation + ?Sized>(
 
     match observation {
         EffectObservation::Applied { evidence } => {
-            finish_step(
-                store,
-                plan,
-                step,
-                StepStatus::Applied,
-                evidence,
-                options.now,
-            )?;
+            finish_applied_step(store, effects, &intent, evidence, options.now)?;
             Ok(StepOutcome::Continue)
         }
         EffectObservation::Conflict { evidence } => {
@@ -1060,14 +1068,7 @@ fn run_step<S: ExecutionStore, E: LocalEffects, C: Cancellation + ?Sized>(
             }
             match effects.apply(&intent) {
                 Ok(evidence) => {
-                    finish_step(
-                        store,
-                        plan,
-                        step,
-                        StepStatus::Applied,
-                        evidence,
-                        options.now,
-                    )?;
+                    finish_applied_step(store, effects, &intent, evidence, options.now)?;
                     Ok(StepOutcome::Continue)
                 }
                 Err(EffectError::Conflict) => {
@@ -1110,6 +1111,22 @@ fn run_step<S: ExecutionStore, E: LocalEffects, C: Cancellation + ?Sized>(
                         generation: *generation,
                     })
                 }
+                Err(error @ EffectError::Unconfirmed) => {
+                    *generation = append_transition(
+                        store,
+                        &plan.operation_id,
+                        *generation,
+                        OperationState::Paused,
+                        "effect-unconfirmed",
+                        Some(&step.id),
+                        options.now,
+                    )?;
+                    *state = OperationState::Paused;
+                    Err(ExecutionError::Effect {
+                        step_id: step.id.clone(),
+                        error,
+                    })
+                }
                 Err(error) => {
                     finish_step(
                         store,
@@ -1137,6 +1154,27 @@ fn run_step<S: ExecutionStore, E: LocalEffects, C: Cancellation + ?Sized>(
             }
         }
     }
+}
+
+fn finish_applied_step<S: ExecutionStore, E: LocalEffects>(
+    store: &mut S,
+    effects: &E,
+    intent: &EffectIntent,
+    evidence: String,
+    updated_at: i64,
+) -> Result<(), ExecutionError> {
+    let result = StepResultUpdate {
+        operation_id: intent.operation_id.clone(),
+        step_id: intent.step_id.clone(),
+        status: StepStatus::Applied,
+        evidence,
+        updated_at,
+    };
+    match effects.worktree_change(intent) {
+        Some(change) => store.finish_worktree_step(&result, &change)?,
+        None => store.finish_step(&result)?,
+    };
+    Ok(())
 }
 
 fn finish_step<S: ExecutionStore>(
@@ -1478,7 +1516,7 @@ fn require_text(value: &str, field: &'static str) -> Result<(), ExecutionError> 
     Ok(())
 }
 
-fn digest_fields<I, S>(fields: I) -> String
+pub(crate) fn digest_fields<I, S>(fields: I) -> String
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,

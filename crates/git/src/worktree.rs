@@ -100,8 +100,38 @@ pub enum WorktreeError {
     InsufficientSpace { available: u64, required: u64 },
     #[error("worktree filesystem check failed: {0}")]
     Io(#[from] io::Error),
+    #[error("another Arlott operation is updating the worktrees")]
+    MutationBusy,
     #[error("worktree removal left the directory behind")]
     RemovalIncomplete,
+}
+
+/// Serialize Arlott mutations across checkouts of the same Git repository.
+pub fn lock_worktree_mutation(common_directory: &Path) -> Result<fs::File, WorktreeError> {
+    let path = common_directory.join("arlott-worktrees.lock");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() || is_link_or_reparse_point(&metadata) => {
+            return Err(WorktreeError::UnsafePath(
+                "worktree lock is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(WorktreeError::MutationBusy),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 impl Git {
@@ -188,6 +218,53 @@ impl Git {
         minimum_free_bytes: u64,
         cancel: &CancellationToken,
     ) -> Result<OpenedWorktree, WorktreeError> {
+        self.open_worktree_inner(
+            expected,
+            root,
+            destination,
+            branch,
+            minimum_free_bytes,
+            None,
+            cancel,
+        )
+        .await
+    }
+
+    /// Keep a workflow ownership witness until the registry receipt is durable.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_workflow_worktree(
+        &self,
+        expected: &RepositorySnapshot,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        minimum_free_bytes: u64,
+        ownership: &str,
+        cancel: &CancellationToken,
+    ) -> Result<OpenedWorktree, WorktreeError> {
+        self.open_worktree_inner(
+            expected,
+            root,
+            destination,
+            branch,
+            minimum_free_bytes,
+            Some(ownership),
+            cancel,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn open_worktree_inner(
+        &self,
+        expected: &RepositorySnapshot,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        minimum_free_bytes: u64,
+        ownership: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<OpenedWorktree, WorktreeError> {
         let validated = self
             .validate_worktree_open(
                 expected,
@@ -202,10 +279,16 @@ impl Git {
         let parent = destination.parent().ok_or(WorktreeError::PathNotAbsolute)?;
         let created = create_missing_dirs(parent)?;
         let result = self
-            .worktree_add(cwd, destination, branch, validated.head.as_str(), cancel)
+            .worktree_add(
+                cwd,
+                destination,
+                branch,
+                validated.head.as_str(),
+                ownership,
+                cancel,
+            )
             .await;
         if let Err(error) = result {
-            let _ = fs::remove_dir(destination);
             cleanup_created_dirs(&created);
             return Err(error);
         }
@@ -307,10 +390,15 @@ impl Git {
                 if worktree.head.as_ref() != Some(tracked_head) {
                     blockers.push(WorktreeBlocker::HeadDrift);
                 }
-                if !path.exists() {
-                    blockers.push(WorktreeBlocker::MissingDirectory);
-                } else {
-                    match self.inspect(path, cancel).await {
+                match fs::symlink_metadata(&worktree.path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        blockers.push(WorktreeBlocker::MissingDirectory);
+                    }
+                    Err(error) => return Err(error.into()),
+                    Ok(metadata) if is_link_or_reparse_point(&metadata) => {
+                        blockers.push(WorktreeBlocker::Replaced);
+                    }
+                    Ok(_) => match self.inspect(path, cancel).await {
                         Ok(observed) => {
                             let same_repository = same_directory(
                                 &observed.location.common_dir,
@@ -333,7 +421,7 @@ impl Git {
                             blockers.push(WorktreeBlocker::Replaced)
                         }
                         Err(error) => return Err(error.into()),
-                    }
+                    },
                 }
             }
         }
@@ -418,32 +506,108 @@ impl Git {
         Ok(self.inspect(cwd, cancel).await?)
     }
 
+    pub fn registered_worktree<'a>(
+        &self,
+        snapshot: &'a RepositorySnapshot,
+        path: &Path,
+    ) -> Option<&'a arlott_application::git::Worktree> {
+        snapshot
+            .worktrees
+            .iter()
+            .find(|worktree| paths_match(&worktree.path, path))
+    }
+
+    /// Verify that a registered checkout still carries the Git-owned effect marker.
+    pub async fn has_worktree_ownership(
+        &self,
+        expected: &RepositorySnapshot,
+        path: &Path,
+        marker: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, WorktreeError> {
+        let Some(worktree) = self.registered_worktree(expected, path) else {
+            return Ok(false);
+        };
+        if !worktree.locked || is_link_or_reparse_point(&fs::symlink_metadata(&worktree.path)?) {
+            return Ok(false);
+        }
+        let observed = self.inspect(path, cancel).await?;
+        if !same_directory(&observed.location.common_dir, &expected.location.common_dir)
+            || !observed
+                .location
+                .worktree
+                .as_deref()
+                .is_some_and(|root| paths_match(root, path))
+        {
+            return Ok(false);
+        }
+        match fs::read(observed.location.git_dir.join("locked")) {
+            Ok(content) => Ok(content.strip_suffix(b"\n").unwrap_or(&content) == marker.as_bytes()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Release only the temporary lock installed by this effect.
+    pub async fn release_worktree_ownership(
+        &self,
+        expected: &RepositorySnapshot,
+        path: &Path,
+        marker: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), WorktreeError> {
+        if self
+            .has_worktree_ownership(expected, path, marker, cancel)
+            .await?
+        {
+            let args = [
+                OsStr::new("worktree"),
+                OsStr::new("unlock"),
+                OsStr::new("--"),
+                path.as_os_str(),
+            ];
+            self.checked_os(expected.location.command_directory(), &args, cancel)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn worktree_add(
         &self,
         cwd: &Path,
         destination: &Path,
         branch: &str,
         commit: &str,
+        ownership: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), WorktreeError> {
-        let owned = [
+        let mut owned = vec![
             OsString::from("-c"),
             OsString::from(format!("core.hooksPath={}", disabled_hooks())),
             OsString::from("-c"),
             OsString::from("core.fsmonitor=false"),
             OsString::from("worktree"),
             OsString::from("add"),
+        ];
+        if let Some(marker) = ownership {
+            owned.extend([
+                OsString::from("--lock"),
+                OsString::from("--reason"),
+                OsString::from(marker),
+            ]);
+        }
+        owned.extend([
             OsString::from("-b"),
             OsString::from(branch),
             destination.as_os_str().to_owned(),
             OsString::from(commit),
-        ];
+        ]);
         let args: Vec<&OsStr> = owned.iter().map(OsString::as_os_str).collect();
         self.checked_os(cwd, &args, cancel).await?;
         Ok(())
     }
 
-    async fn worktree_dirty(
+    pub(crate) async fn worktree_dirty(
         &self,
         path: &Path,
         cancel: &CancellationToken,
@@ -705,7 +869,7 @@ fn paths_match(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
     }
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
+    match (canonical_location(left), canonical_location(right)) {
         (Ok(left), Ok(right)) => left == right,
         _ => {
             #[cfg(windows)]
@@ -719,6 +883,20 @@ fn paths_match(left: &Path, right: &Path) -> bool {
                 false
             }
         }
+    }
+}
+
+/// Canonicalize the nearest existing parent of a missing registration.
+fn canonical_location(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+                return Err(error);
+            };
+            Ok(canonical_location(parent)?.join(name))
+        }
+        Err(error) => Err(error),
     }
 }
 

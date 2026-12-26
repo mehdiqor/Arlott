@@ -5,7 +5,7 @@ const allowedDependencies = new Map([
   ['crates/domain/Cargo.toml', []],
   ['crates/application/Cargo.toml', ['crates/domain/Cargo.toml']],
   ['crates/git/Cargo.toml', ['crates/application/Cargo.toml']],
-  ['apps/cli/Cargo.toml', ['crates/application/Cargo.toml', 'crates/config/Cargo.toml', 'crates/domain/Cargo.toml', 'crates/git/Cargo.toml', 'crates/manifests/Cargo.toml', 'crates/security/Cargo.toml']],
+  ['apps/cli/Cargo.toml', ['crates/application/Cargo.toml', 'crates/config/Cargo.toml', 'crates/domain/Cargo.toml', 'crates/git/Cargo.toml', 'crates/manifests/Cargo.toml', 'crates/security/Cargo.toml', 'crates/storage/Cargo.toml']],
   ['crates/manifests/Cargo.toml', ['crates/application/Cargo.toml', 'crates/domain/Cargo.toml']],
   ['crates/security/Cargo.toml', ['crates/application/Cargo.toml']],
   ['crates/storage/Cargo.toml', ['crates/application/Cargo.toml', 'crates/domain/Cargo.toml']],

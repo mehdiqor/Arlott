@@ -372,6 +372,11 @@ impl Diagnostic {
                 "worktree.io_failed",
                 format!("The worktree filesystem check failed: {error}"),
             ),
+            WorktreeError::MutationBusy => (
+                6,
+                "worktree.busy",
+                "Wait for the other Arlott worktree operation to finish.".into(),
+            ),
             WorktreeError::RemovalIncomplete => (
                 6,
                 "worktree.removal_incomplete",
@@ -386,6 +391,47 @@ impl Diagnostic {
             details,
         }
     }
+    pub fn workflow_execution(error: arlott_application::execution::ExecutionError) -> Self {
+        use arlott_application::execution::ExecutionError;
+        let (exit, key) = match error {
+            ExecutionError::InvalidPlan(_) => (4, "workflow.worktree_plan"),
+            ExecutionError::PlanChanged
+            | ExecutionError::MissingAuthorization
+            | ExecutionError::InvalidAuthorization => (6, "workflow.approval_changed"),
+            ExecutionError::Locked { .. } => (6, "workflow.resource_busy"),
+            ExecutionError::Conflict { .. } | ExecutionError::StepFailed { .. } => {
+                (6, "workflow.worktree_conflict")
+            }
+            _ => (7, "workflow.execution_failed"),
+        };
+        Self {
+            exit,
+            key,
+            message: error.to_string(),
+            details: None,
+        }
+    }
+
+    pub fn workflow_state() -> Self {
+        Self {
+            exit: 7,
+            key: "workflow.state_unavailable",
+            message:
+                "The local workflow state is unavailable. Check the state directory and journal."
+                    .into(),
+            details: None,
+        }
+    }
+
+    pub fn workflow_cleanup_blocked(details: Value) -> Self {
+        Self {
+            exit: 6,
+            key: "workflow.cleanup_blocked",
+            message: "Resolve the worktree cleanup blockers before approving removal.".into(),
+            details: Some(details),
+        }
+    }
+
     pub fn workflow(error: arlott_domain::workflow::Error) -> Self {
         use arlott_domain::workflow::Error;
         let (key, message) = match error {

@@ -139,6 +139,8 @@ async fn execute(
                     exit: 0,
                 });
             }
+            let _lock = arlott_git::lock_worktree_mutation(&snapshot.location.common_dir)
+                .map_err(Diagnostic::worktree)?;
             let opened = git
                 .open_worktree_with_minimum(
                     &snapshot,
@@ -192,6 +194,8 @@ async fn execute(
                     exit,
                 });
             }
+            let _lock = arlott_git::lock_worktree_mutation(&snapshot.location.common_dir)
+                .map_err(Diagnostic::worktree)?;
             let updated = git
                 .remove_worktree(&snapshot, &path, &head, cancel)
                 .await
@@ -227,6 +231,8 @@ async fn execute(
                     exit: 0,
                 });
             }
+            let _lock = arlott_git::lock_worktree_mutation(&snapshot.location.common_dir)
+                .map_err(Diagnostic::worktree)?;
             let updated = git
                 .prune_stale_worktrees(&snapshot, cancel)
                 .await
@@ -299,7 +305,7 @@ fn cleanup_data(preview: &WorktreeCleanup, preview_flag: bool, removed: bool) ->
     })
 }
 
-fn blocker_name(blocker: WorktreeBlocker) -> &'static str {
+pub(super) fn blocker_name(blocker: WorktreeBlocker) -> &'static str {
     match blocker {
         WorktreeBlocker::NotRegistered => "not-registered",
         WorktreeBlocker::Bare => "bare",

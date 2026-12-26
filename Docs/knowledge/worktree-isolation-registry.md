@@ -1,6 +1,6 @@
 # Guard worktree creation and cleanup with a registry and path checks
 
-**Status** · Verified on macOS ARM64; updated Windows x64 code and fixture cross-checked; T14 partial
+**Status** · Verified on macOS ARM64; native Windows acceptance pending
 
 **Reviewed** · 2026-12-26
 
@@ -36,6 +36,10 @@ Expose the standalone CLI commands with preview-before-confirm semantics. `workt
 
 Store repository and worktree identities in the existing v2 `repositories` and `worktrees` tables. Repository registration is idempotent only for the same clone ID, remote identity and common directory; a reused path under another clone ID fails. Worktree registration rejects duplicate IDs, misowned repositories and reused paths. `update_worktree_head` compare-and-swaps on the previously observed HEAD so a stale observer cannot silently overwrite newer evidence. Application-side ports and records live in [worktree.rs](../../crates/application/src/worktree.rs); the SQLite implementation is in [storage](../../crates/storage/src/lib.rs).
 
+The workflow CLI combines the guarded branch-create and checkout steps into one linked worktree effect. Approval binds the action, policy, source commit, target branch, destination, managed root and free-space floor. The per-user SQLite journal opens only after a start approval. A repository common-directory OS file lock serializes Arlott worktree mutations across checkouts, and the execution coordinator also acquires generation-checked SQLite reservations for the affected repository, ref and worktree.
+
+Git worktree creation installs a temporary Git lock carrying the prepared effect's ownership marker. If the process exits after Git succeeds, the rerun adopts only the same registered checkout at the pinned branch and tip, with the original lock marker and clean status. The SQLite transaction commits the registry row and applied step receipt together. Arlott then releases its own temporary lock. Cleanup uses the registry's pinned HEAD and removes the registry row in the same transaction as the applied receipt. When interrupted after Git removal, it records the effect only after confirming both checkout and Git registration are absent. An inconclusive write retains its prepared intent. Cancellation before a mutation stops it, and an in-flight Git mutation settles before the command exits.
+
 ## Consequences and verification
 
 Run:
@@ -47,12 +51,10 @@ cargo test -p arlott --test worktree --all-features --locked
 cargo check -p arlott-git --test worktree --all-features --locked --target x86_64-pc-windows-gnu
 ```
 
-Earlier fixture runs passed locally on Windows x64. The current Git adapter suite and three-test CLI suite pass on macOS ARM64; the adapter suite also verifies read-only open preview, available-space reporting and insufficient-space rejection without mutation. Without the snapshot recheck, a branch could be created from a stale revision. Without the dirty/untracked check, `git worktree remove --force` could delete user work, including ignored local files that unforced removal accepts. Without the common-directory and replacement check, removal could delete a directory that was replaced after registration. Without the space floor, an exhausted volume would only fail partway through Git checkout. Without compare-and-swap observations, a delayed process could record stale HEAD evidence. The new Unix space probe is verified on macOS ARM64; the Windows GNU target check passed for the junction fixture and the `GetDiskFreeSpaceExW` branch. Native Windows runtime results are still required. On macOS ARM64, the workspace build, Clippy, all 107 executed tests and architecture checks passed. The pinned `cargo fmt --all -- --check` reported the same eight pre-existing formatting diffs on the base commit and the updated tree. [D05](../ROADMAP.md#discoveries-and-scope-changes) tracks the CI blocker.
+The macOS fixtures cover the standalone guards and the workflow receipt path. The workflow test opens a hotfix through digest approval while a sibling feature checkout is staged and untracked, verifies the registry and journal, and checks that cleanup blocks dirty and locked checkouts. On Unix, a disposable Git proxy ends the process before and after real worktree mutations. Repeating the approved command creates a single branch, adopts the created checkout, removes the temporary lock and reconciles cleanup without a duplicate write. The workspace formatting check passes after D05 repaired the baseline formatter drift. The Windows junction and disk-probe tests still need their native run.
 
-Snapshot worktree paths keep the spelling Git reports. On Windows, a `TEMP` inherited through an 8.3 short alias can make the fixtures' raw path assertions differ from Git's long path spelling; on macOS, temporary paths under `/var` resolve to `/private/var`. Production cleanup compares canonical paths, and the Git fixture canonicalizes its temporary root so raw path assertions match Git's canonical spelling.
-
-This is a local foundation, so T14 remains partial. Standalone CLI commands for listing, opening, removing and pruning worktrees are wired and open checks disk availability, but the workflow-integrated operation that opens a worktree and records it atomically with approval and shared execution reservations is not wired yet; native Windows junction and space-probe runs remain pending. The [D04 dependency cycle](../ROADMAP.md#discoveries-and-scope-changes) still blocks workflow integration.
+Snapshot worktree paths keep the spelling Git reports. On Windows, a temporary directory inherited through an 8.3 short alias can differ from Git's long path spelling. On macOS, temporary paths under `/var` resolve to `/private/var`. Cleanup compares canonical paths.
 
 ## Revisit when
 
-T11 closes and the first workflow command in T15 integrates open, cleanup and execution reservations. Recheck path validation for configured managed roots, OS links or junctions, configured free-space policy, Windows space-probe verification and atomic registry updates alongside Git mutation; extend the CLI once workflow approvals and registry records are authoritative. Update the [knowledge index](README.md) and task evidence when those checks exist.
+T15 extends workflow execution to commit, sync, finish and conflict recovery. Reuse the common-directory OS lock for shared worktree mutations, use the same scoped reservation keys for refs and paths, and keep approval and recovery checks tied to each effect. Provider identity and remote recovery remain covered by T10 and T11.

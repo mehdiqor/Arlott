@@ -111,6 +111,7 @@ dependencies = [
  "arlott-git",
  "arlott-manifests",
  "arlott-security",
+ "arlott-storage",
  "clap",
  "serde_json",
  "tempfile",

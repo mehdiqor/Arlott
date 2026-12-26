@@ -1,3 +1,6 @@
+#[path = "workflow_worktree.rs"]
+mod worktree;
+
 use crate::{
     commit::{self, Settings},
     output::{Diagnostic, Report},
@@ -22,6 +25,20 @@ enum Action {
         #[command(flatten)]
         settings: Settings,
     },
+    /// Preview or approve an isolated local branch start.
+    Start {
+        #[command(flatten)]
+        options: worktree::StartOptions,
+        #[command(flatten)]
+        settings: Settings,
+    },
+    /// Preview or approve removal of a tracked workflow checkout.
+    Cleanup {
+        #[command(flatten)]
+        options: worktree::CleanupOptions,
+        #[command(flatten)]
+        settings: Settings,
+    },
     /// Render a read-only plan against the selected checkout.
     Plan {
         action: String,
@@ -39,6 +56,8 @@ impl Options {
         match self.action {
             Action::List { .. } => "workflow list",
             Action::Plan { .. } => "workflow plan",
+            Action::Start { .. } => "workflow start",
+            Action::Cleanup { .. } => "workflow cleanup",
         }
     }
 }
@@ -52,7 +71,10 @@ pub(super) async fn run(
     let command = options.name();
     let result = async {
         let settings = match &options.action {
-            Action::List { settings } | Action::Plan { settings, .. } => settings,
+            Action::List { settings }
+            | Action::Plan { settings, .. }
+            | Action::Start { settings, .. }
+            | Action::Cleanup { settings, .. } => settings,
         };
         let resolved = commit::policy(settings, directory, git, cancel).await?;
         let effective = resolved.config.ok_or_else(|| {
@@ -65,6 +87,12 @@ pub(super) async fn run(
             .workflow()
             .map_err(|error| Diagnostic::config(&error))?;
         match options.action {
+            Action::Start { options, .. } => {
+                worktree::start(options, directory, git, cancel, &graph, &effective.digest).await
+            }
+            Action::Cleanup { options, .. } => {
+                worktree::cleanup(options, directory, git, cancel, &effective.digest).await
+            }
             Action::List { .. } => {
                 let routes: Vec<_> = graph.routes().map(route_data).collect();
                 Ok(json!({ "profile": graph.profile().name(), "routes": routes }))

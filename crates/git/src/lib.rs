@@ -8,6 +8,7 @@ mod process;
 mod release;
 mod snapshot;
 mod worktree;
+pub mod worktree_effect;
 
 use arlott_application::git::{
     Head, ObjectId, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
@@ -28,7 +29,7 @@ use std::{
 pub use tokio_util::sync::CancellationToken;
 pub use worktree::{
     DEFAULT_MINIMUM_FREE_BYTES, OpenedWorktree, WorktreeBlocker, WorktreeCleanup, WorktreeError,
-    WorktreeOpenPreview, WorktreeSpace,
+    WorktreeOpenPreview, WorktreeSpace, lock_worktree_mutation,
 };
 
 #[derive(Debug, thiserror::Error)]

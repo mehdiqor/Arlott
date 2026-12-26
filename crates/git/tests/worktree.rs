@@ -73,6 +73,11 @@ impl Fixture {
     }
 }
 
+fn same_existing_path(actual: &Path, expected: &Path) -> bool {
+    fs::canonicalize(actual).expect("resolve Git path")
+        == fs::canonicalize(expected).expect("resolve fixture path")
+}
+
 fn cleanup_blockers(preview: &WorktreeCleanup) -> &[WorktreeBlocker] {
     &preview.blockers
 }
@@ -143,10 +148,12 @@ async fn opens_a_hotfix_worktree_while_a_dirty_feature_checkout_is_preserved() {
     assert_eq!(hotfix.head.as_str(), base);
     assert_eq!(hotfix.snapshot.worktrees.len(), 3);
     assert!(hotfix.snapshot.worktrees.iter().any(|worktree| {
-        worktree.branch.as_deref() == Some("feature/demo") && worktree.path == feature_path
+        worktree.branch.as_deref() == Some("feature/demo")
+            && same_existing_path(&worktree.path, &feature_path)
     }));
     assert!(hotfix.snapshot.worktrees.iter().any(|worktree| {
-        worktree.branch.as_deref() == Some("hotfix/urgent") && worktree.path == hotfix_path
+        worktree.branch.as_deref() == Some("hotfix/urgent")
+            && same_existing_path(&worktree.path, &hotfix_path)
     }));
     assert_eq!(
         fs::read_to_string(feature_path.join("base.txt")).expect("preserved edit"),
@@ -412,7 +419,7 @@ async fn rejects_windows_junctions_as_the_managed_root_or_a_destination_componen
     fs::create_dir(&target).expect("junction target");
     let junction = root.join("linked");
     let output = Command::new("cmd.exe")
-        .current_dir(&root)
+        .current_dir(fixture._temp.path().join("worktrees"))
         .args(["/D", "/C", "mklink", "/J", "linked", "real"])
         .output()
         .expect("create a directory junction");
@@ -592,10 +599,9 @@ async fn previews_and_removes_only_clean_registered_worktrees() {
         .await
         .expect("inspect locked");
     assert!(
-        locked_snapshot
-            .worktrees
-            .iter()
-            .any(|worktree| { worktree.path == locked_path && worktree.locked })
+        locked_snapshot.worktrees.iter().any(|worktree| {
+            same_existing_path(&worktree.path, &locked_path) && worktree.locked
+        })
     );
     let preview = git
         .preview_worktree_cleanup(&locked_snapshot, &locked_path, &locked.head, &cancel)
@@ -718,6 +724,6 @@ async fn previews_and_removes_only_clean_registered_worktrees() {
         pruned
             .worktrees
             .iter()
-            .all(|worktree| worktree.path != stale_path)
+            .all(|worktree| worktree.branch.as_deref() != Some("feature/stale"))
     );
 }
