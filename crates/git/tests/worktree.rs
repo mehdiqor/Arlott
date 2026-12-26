@@ -9,16 +9,22 @@ use std::{
 use tempfile::TempDir;
 
 struct Fixture {
-    temp: TempDir,
+    _temp: TempDir,
+    base: PathBuf,
     repository: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("temporary checkout");
-        let repository = temp.path().join("main checkout");
+        let base = fs::canonicalize(temp.path()).expect("canonical temporary directory");
+        let repository = base.join("main checkout");
         fs::create_dir(&repository).expect("main directory");
-        let fixture = Self { temp, repository };
+        let fixture = Self {
+            _temp: temp,
+            base,
+            repository,
+        };
         fixture.run(&["init", "--initial-branch=main", "--template="]);
         fixture.run(&["config", "core.autocrlf", "false"]);
         fixture
@@ -32,7 +38,7 @@ impl Fixture {
         let output = Command::new("git")
             .current_dir(cwd)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.temp.path().join("empty-global"))
+            .env("GIT_CONFIG_GLOBAL", self.base.join("empty-global"))
             .env("GIT_AUTHOR_NAME", "Arlott Fixture")
             .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
             .env("GIT_COMMITTER_NAME", "Arlott Fixture")
@@ -60,7 +66,7 @@ impl Fixture {
     }
 
     fn root(&self, name: &str) -> PathBuf {
-        let root = self.temp.path().join(name);
+        let root = self.base.join(name);
         fs::create_dir(&root).expect("worktree root");
         root
     }
@@ -211,7 +217,7 @@ async fn rejects_unsafe_worktree_paths_and_stale_snapshots_before_mutation() {
         .await
         .expect("inspect");
 
-    let outside = fixture.temp.path().join("outside");
+    let outside = fixture.base.join("outside");
     fs::create_dir(&outside).expect("outside directory");
     assert!(matches!(
         git.open_worktree(
@@ -244,7 +250,7 @@ async fn rejects_unsafe_worktree_paths_and_stale_snapshots_before_mutation() {
             .await,
         Err(WorktreeError::UnsafePath(_))
     ));
-    assert!(!fixture.temp.path().join("escaped").exists());
+    assert!(!fixture.base.join("escaped").exists());
 
     let taken = root.join("taken");
     fs::write(&taken, "occupied").expect("occupied file");
@@ -275,7 +281,7 @@ async fn rejects_unsafe_worktree_paths_and_stale_snapshots_before_mutation() {
 
     #[cfg(unix)]
     {
-        let outside_target = fixture.temp.path().join("symlink-target");
+        let outside_target = fixture.base.join("symlink-target");
         fs::create_dir(&outside_target).expect("symlink target");
         std::os::unix::fs::symlink(&outside_target, root.join("linked"))
             .expect("symlink inside root");

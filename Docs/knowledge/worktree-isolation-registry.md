@@ -1,6 +1,6 @@
 # Guard worktree creation and cleanup with a registry and path checks
 
-**Status** · Verified locally on Windows x64; T14 partial
+**Status** · Verified locally on Windows x64 and Git fixtures on macOS ARM64; T14 partial
 
 **Reviewed** · 2026-12-26
 
@@ -12,7 +12,7 @@ Linked worktrees share a Git common directory and refs while keeping separate HE
 
 ## Evidence
 
-The [Git worktree fixtures](../../crates/git/tests/worktree.rs) and [storage registry fixtures](../../crates/storage/tests/worktree.rs) run with disposable repositories and SQLite databases on Windows x64 with Git 2.45.1.windows.1. They cover:
+The [Git worktree fixtures](../../crates/git/tests/worktree.rs) and [storage registry fixtures](../../crates/storage/tests/worktree.rs) run with disposable repositories and SQLite databases on Windows x64 with Git 2.45.1.windows.1. The Git fixture suite also passes on macOS ARM64 after canonicalizing the temporary fixture root. They cover:
 
 - Opening a hotfix worktree while a sibling feature checkout has staged, unstaged and untracked changes; the feature index, working files and main checkout remain unchanged.
 - Rejecting relative paths, paths outside the managed root, parent components, occupied destinations, case-insensitive collisions, Unix symlink components, branches already checked out, existing branches and stale snapshots. A nested destination is created inside a valid root.
@@ -39,7 +39,7 @@ cargo test -p arlott-storage --test worktree --all-features --locked
 
 Both suites pass locally on Windows x64. Without the snapshot recheck, a branch could be created from a stale revision. Without the dirty/untracked check, `git worktree remove --force` could delete user work, including ignored local files that unforced removal accepts. Without the common-directory and replacement check, removal could delete a directory that was replaced after registration. Without compare-and-swap observations, a delayed process could record stale HEAD evidence.
 
-Snapshot worktree paths keep the spelling Git reports. On Windows, a `TEMP` inherited through an 8.3 short alias can make the fixtures' raw path assertions differ from Git's long path spelling; production cleanup compares canonical paths, so run the fixtures with a canonical `TEMP` when Windows returns short temp paths.
+Snapshot worktree paths keep the spelling Git reports. On Windows, a `TEMP` inherited through an 8.3 short alias can make the fixtures' raw path assertions differ from Git's long path spelling; on macOS, temporary paths under `/var` resolve to `/private/var`. Production cleanup compares canonical paths, and the Git fixture canonicalizes its temporary root so raw path assertions match Git's canonical spelling.
 
 This is a local foundation, so T14 remains partial. The CLI/workflow operation that opens a worktree and records it atomically with approval and shared execution reservations is not wired yet; disk availability checks and a Windows link/junction fixture are also pending. T14 completion waits for T11 closure plus that integration, and T15 remains blocked by T14.
 
