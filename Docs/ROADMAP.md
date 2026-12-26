@@ -8,10 +8,10 @@
 |---|---|
 | Stage | M3 trust foundations and parallel release planning. |
 | Implementation | **13 / 41** tasks verified · **0 / 20** features accepted |
-| Active development | T10 and T11 partial · SQLite journal and local execution foundation verified; remote identity and workflow adapters pending T04/T15. |
+| Active development | T04, T10 and T11 partial. Windows Cargo preflight advanced in T04. Remote identity and workflow adapters remain pending T04/T15. |
 | Next ready | No unblocked task. T36 waits for T15; T10 keeps its T04 dependency and T11 keeps its T10 dependency. |
-| Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and ownership confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency; T11 completion waits for T10's remote contract and real effect adapters from T15. T36 needs T15 before desktop workflow integration can start. |
-| Latest update | T11 local execution foundation passed workspace tests: pure previews, digest-bound safe/interactive/automated consent, generation-checked resource leases, cancellation, crash adoption and user-edit preservation. [Execution evidence](knowledge/execution-approval-reconciliation.md). T10 local schema migrations with backup, event journal and compare-and-swap passed storage tests, including upgrade and crash recovery. [Journal evidence](knowledge/sqlite-journal-migrations.md). The T34 graph branches were reconciled around the T35 desktop interface with batched reftable history verified on macOS ARM64. [Graph evidence](knowledge/pinned-graph-history.md#consequences-and-verification). |
+| Blockers | T04 needs four authorized provider sandboxes with two identities each, registry name and publisher confirmation, and clean native staging runners with channel access. T10 and T18 keep their T04 dependency; T11 completion waits for T10's remote contract and real effect adapters from T15, which creates the D04 dependency conflict. T36 needs T15 before desktop workflow integration can start. |
+| Latest update | T04 verified all eight Windows x64 GNU Cargo packages, tested the locally installed CLI and queried exact package names in the public index. Both license texts are missing from every archive. [Preflight evidence](knowledge/packaging-provider-preflight.md#windows-x64-cargo-probe). T11 local execution foundation passed workspace tests: pure previews, digest-bound safe/interactive/automated consent, generation-checked resource leases, cancellation, crash adoption and user-edit preservation. [Execution evidence](knowledge/execution-approval-reconciliation.md). T10 local schema migrations with backup, event journal and compare-and-swap passed storage tests, including upgrade and crash recovery. [Journal evidence](knowledge/sqlite-journal-migrations.md). The T34 graph branches were reconciled around the T35 desktop interface with batched reftable history verified on macOS ARM64. [Graph evidence](knowledge/pinned-graph-history.md#consequences-and-verification). |
 
 ## Project preparation
 
@@ -61,10 +61,12 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 ## Discoveries and scope changes
 
-- [ ] D01 · Distribution · Proposed. Cargo archives omit both repository license texts. Include both texts and complete publish metadata in every first-party package. Verify clean archive contents before qualifying T31. Depends on T04 and the staging package layout. [Evidence](knowledge/packaging-provider-preflight.md).
+- [ ] D01 · Distribution · Proposed. All eight inspected Cargo archives omit both repository license texts. Include both texts and complete publish metadata in every first-party package. Verify clean archive contents before qualifying T31. Depends on T04 and the staging package layout. [Evidence](knowledge/packaging-provider-preflight.md).
 
 - [x] D02 · Git graph · Reftable history uses one cancellable Git batch session. Verified parent parity, missing parent display, cancellation in flight and packed 100k history on macOS ARM64. Depends on T34. [Reader and fixture details](knowledge/pinned-graph-history.md).
 - [ ] D03 · Graph viewport memory · Proposed. The 1M-row index used about 646 MiB peak process memory in the Windows fixture. Set a backend snapshot memory budget and verify simultaneous windows and refreshes stay within it without silently truncating history. Depends on T34 and the T35 viewport lifecycle. [Measurements](knowledge/pinned-graph-history.md#consequences-and-verification).
+
+- [ ] D04 · Execution sequencing · Proposed. T11 completion calls for real effects from T15. T15 requires T14, which requires T11. Define a local execution prerequisite for T14 and a separate integration gate for real effect adapters. Verify that the revised order preserves every existing approval, replay and recovery check. Depends on agreeing on the execution boundary for T11, T14 and T15. [Evidence](knowledge/execution-approval-reconciliation.md#consequences-and-verification).
 
 ## Parallel desktop track
 

@@ -39,6 +39,8 @@ Without intent persistence before the write, a crash after `apply` would make th
 
 This is a local foundation, so T11 remains partial. The Git CLI and provider effect adapters, CLI `--dry-run`/`--mode` wiring, noninteractive exit mapping and remote reconciliation need the first mutating workflow command (T15) and the remote identity/checkpoint contract blocked on T04 and T10. The current evidence is Windows x64 only.
 
+The [backlog](../IMPLEMENTATION-PLAN.md#m3--execution-and-trust) orders T11 before T14 and T14 before T15. Requiring T15 adapters to close T11 prevents that sequence from starting even after T04. [D04](../ROADMAP.md#discoveries-and-scope-changes) proposes making the local execution checks the prerequisite for worktree work and preserving real-effect, approval and remote recovery checks at the corresponding integration gates. The proposal requires an agreed split and an acyclic task order before the backlog changes.
+
 ## Revisit when
 
 T15 integrates real Git effects, T10 and T04 confirm remote identity and checkpoint claims, or Linux and macOS qualification runs. Recheck whether a failed or conflict step needs a separate explicit reconciliation operation, whether reservations also need an OS-level lock across processes, and how long lease renewal and heartbeats should run during remote waits. Update the [knowledge index](README.md) and the T11 backlog entry when those checks exist.

@@ -17,7 +17,7 @@ Build a read-only path from the terminal to a real Git repository. Prove process
   - `cargo test -p arlott --test read_only --locked` passed on macOS ARM64. The executable fixtures compare JSON and text exit conditions and Git facts, check help with Git absent, and compare fixture checkout and config bytes before and after command execution.
 - [ ] **T04 · Prototype registry packaging and provider evidence retrieval in disposable environments.** R04 R06 R16 · Requires T01.
   - Document per-target blockers, PR identity, supported scopes and checkpoint permissions before locking interfaces.
-  - Partial. [Preflight evidence](knowledge/packaging-provider-preflight.md) records clean workspace package verification, local install and checkpoint races, public read observations and documented scopes. Hosted sandbox permissions, registry ownership and native staging remain open.
+  - Partial. [Preflight evidence](knowledge/packaging-provider-preflight.md) records macOS ARM64 and Windows x64 GNU workspace package verification and local CLI installation, Windows archive inspection, exact public index results, a local checkpoint race and provider permission candidates. Hosted sandbox permissions, registry name and publisher confirmation, and clean native staging remain open.
 
 ## M2 · Policy and validation
 
@@ -48,7 +48,7 @@ Establish the safety boundary before any automatic writes.
   - Partial. Local schema upgrades with a recoverable backup, event journal, state transitions and compare-and-swap appends pass `cargo test -p arlott-storage --locked` on Windows x64. Remote identity and checkpoint schema remain pending T04 provider evidence. [Journal evidence](knowledge/sqlite-journal-migrations.md).
 - [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.
   - Kill before and after each local write. Rerun without duplicate effects. Preserve user edits.
-  - Partial. `cargo test --workspace --all-features --locked` passed on Windows x64. Local previews, digest-bound safe/interactive/automated consent, generation-checked SQLite resource leases, cancellation, crash adoption, inconclusive-evidence stop and user-edit preservation pass the [execution fixtures](../crates/storage/tests/execution.rs). See [execution evidence](knowledge/execution-approval-reconciliation.md). Real Git/provider effect adapters, CLI `--dry-run`/`--mode` mapping and remote reconciliation remain pending T10/T04 and the first mutating workflow command in T15.
+  - Partial. `cargo test --workspace --all-features --locked` passed on Windows x64. Local previews, digest-bound safe/interactive/automated consent, generation-checked SQLite resource leases, cancellation, crash adoption, inconclusive-evidence stop and user-edit preservation pass the [execution fixtures](../crates/storage/tests/execution.rs). See [execution evidence](knowledge/execution-approval-reconciliation.md). Real Git/provider effect adapters, CLI `--dry-run`/`--mode` mapping and remote reconciliation remain pending T10/T04 and the first mutating workflow command in T15. [D04](ROADMAP.md#discoveries-and-scope-changes) records the resulting dependency conflict and proposed gate split.
 - [ ] **T12 · Install owned dispatchers and recovery-aware removal.** R10 · Requires T09, T11.
   - Pass L04, coexistence, repeated install, external edits and missing tool tests.
 - [ ] **T13 · Run hook task graphs and forward Git events.** R10 · Requires T12.

@@ -2,7 +2,7 @@
 
 **Status** · Partial verification
 
-**Reviewed** · 2026-12-22
+**Reviewed** · 2026-12-26
 
 **Area and references** · T04, R04, R06, R16, [distribution](../DISTRIBUTION.md), [providers](../PROVIDERS.md), [cross-machine handoff](../STATE-MANAGEMENT.md)
 
@@ -14,10 +14,18 @@ On macOS ARM64, Rust 1.100.1 and Git 2.48.1, `cargo package --workspace --locked
 |---|---|---|
 | macOS ARM64 | Cargo workspace packaging and a local CLI install | Bundle both license texts in every crate. Verify the Developer ID, notarization and Cask publisher workflow in staging. |
 | macOS x64 | No native packaging probe | Use a clean x64 runner and verify the same signed archive, installer and Cask path. |
-| Windows x64 and ARM64 | No native packaging probe | Use clean runners for both architectures. Verify Authenticode, installer behavior and WinGet, Scoop and Chocolatey IDs and submission access. |
+| Windows x64 and ARM64 | [Windows x64 Cargo verification and local CLI install](#windows-x64-cargo-probe) | Use clean runners for both architectures. Verify Authenticode, installer behavior and WinGet, Scoop and Chocolatey IDs and submission access. |
 | Linux glibc x64 and ARM64 | No native packaging probe | Use clean glibc runners for both architectures. Verify installer prerequisites, package signing and the APT, RPM, Flatpak and Arch staging channels. |
 
 A crates.io source replacement prevented interdependent verification because the replacement registry lacked the first-party packages. A disposable Cargo cache with crates.io source identity and cached upstream dependencies let Cargo generate and use its own staging registry offline. Reproduce on a networked clean checkout with `cargo package --workspace --locked`. Inspect all `target/package/*.crate` archives with `tar -tzf` and verify the two license texts at qualification.
+
+## Windows x64 Cargo probe
+
+In a disposable clone of `870c13d` with Rust 1.100.1 and Git 2.45.1.windows.1, `cargo package --workspace --locked --offline` built and verified all eight archives with the Windows x64 GNU toolchain. The first GNU run exhausted the temporary volume. Verification succeeded with build output, temporary files and an isolated Cargo cache on a volume with sufficient space. Inspect `target/package/*.crate` with `tar -tzf`, and read each generated `Cargo.toml` with `tar -xOzf`. All eight archives contained `Cargo.lock` and declared `MIT OR Apache-2.0`. All omitted both license texts and emitted the Cargo warning for missing descriptive package metadata. This reproduces the [D01 packaging gap](../ROADMAP.md#discoveries-and-scope-changes) across the expanded workspace. Desktop uses a separate workspace and was outside this probe.
+
+The Windows x64 GNU toolchain installed the CLI from that clone with `cargo install --path apps/cli --locked --offline --debug --root INSTALL_DIR`. The installed binary reported version 0.1.0, displayed help with Git removed from PATH, and returned matching process and JSON exit codes for a valid branch (0) and an invalid branch (1, `branch.name`). A check in an unborn repository under a path with spaces and Unicode selected the expected branch and preserved Git HEAD and config bytes. The MSVC build probe stopped because the host lacked `link.exe`.
+
+Use `cargo metadata --format-version 1 --no-deps --locked` to enumerate the root workspace names. Exact read-only requests to `https://index.crates.io/ar/lo/<name>` returned HTTP 404 for `arlott` and its seven workspace library names. This establishes that those names had no entries in the public sparse index at the time of the probe. Confirm name eligibility and the authorized publisher before promotion. [Cargo sparse-index behavior](https://doc.rust-lang.org/cargo/reference/registry-index.html#nonexistent-crates).
 
 ## Provider evidence and permission candidates
 
