@@ -6,6 +6,7 @@ mod history;
 mod process;
 mod release;
 mod snapshot;
+mod worktree;
 
 use arlott_application::git::{
     Head, ObjectId, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
@@ -17,6 +18,7 @@ use std::{
     time::Duration,
 };
 pub use tokio_util::sync::CancellationToken;
+pub use worktree::{OpenedWorktree, WorktreeBlocker, WorktreeCleanup, WorktreeError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -240,7 +242,16 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<process::Output, ProcessError> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        process::run(&self.executable, cwd, &args, None, self.timeout, cancel).await
+        self.command_os(cwd, &args, cancel).await
+    }
+
+    async fn command_os(
+        &self,
+        cwd: &Path,
+        args: &[&OsStr],
+        cancel: &CancellationToken,
+    ) -> Result<process::Output, ProcessError> {
+        process::run(&self.executable, cwd, args, None, self.timeout, cancel).await
     }
 
     async fn checked(
@@ -250,6 +261,15 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, GitError> {
         Ok(self.command(cwd, args, cancel).await?.checked()?)
+    }
+
+    async fn checked_os(
+        &self,
+        cwd: &Path,
+        args: &[&OsStr],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, GitError> {
+        Ok(self.command_os(cwd, args, cancel).await?.checked()?)
     }
 }
 

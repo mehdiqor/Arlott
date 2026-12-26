@@ -60,6 +60,7 @@ Complete a feature and an urgent fix offline with real Git.
 
 - [ ] **T14 · Add worktree registry, path checks, open and cleanup.** R14 · Requires T11.
   - Keep a dirty feature intact through a hotfix. Block removal of changed or locked worktrees.
+  - Partial. `cargo test -p arlott-git --test worktree --all-features --locked` and `cargo test -p arlott-storage --test worktree --all-features --locked` passed on Windows x64. Guarded open validates containment, symlinks, case collisions and occupied branches; cleanup preview blocks dirty, untracked, ignored, locked, drifted and replaced checkouts; stale registrations prune separately. The durable repository/worktree registry stores identity checks and compare-and-swap HEAD observations. See [worktree evidence](knowledge/worktree-isolation-registry.md). CLI/workflow wiring, shared execution reservations and disk availability checks remain pending T11 closure and T15; keep T14 open.
 - [ ] **T15 · Execute start, commit, sync, finish and conflict recovery.** R02 R09 · Requires T07, T14.
   - Test fast-forward, explicit merge, squash, rebase and rejected protected target. Confirm only agreed refs changed.
 - [ ] **T16 · Build Rust SDK, WASM and external host protocols, registry and Marketplace.** R05 R11 · Requires T09, T11.

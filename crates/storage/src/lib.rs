@@ -14,6 +14,10 @@ use arlott_application::execution::{
 use arlott_application::journal::{
     EventRecord, Journal, JournalError, NewEvent, NewOperation, OperationRecord,
 };
+use arlott_application::worktree::{
+    NewRepositoryRecord, NewWorktreeRecord, RegistryError, RepositoryRecord, WorktreeRecord,
+    WorktreeRegistry,
+};
 use arlott_domain::operation::OperationState;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::BTreeMap;
@@ -59,6 +63,16 @@ pub enum StorageError {
         backup: Option<PathBuf>,
         message: String,
     },
+    #[error("the {entity} already exists: {id}")]
+    RegistryExists { entity: &'static str, id: String },
+    #[error("the {entity} was not found: {id}")]
+    RegistryMissing { entity: &'static str, id: String },
+    #[error("the clone {clone_id} does not match its registered repository identity")]
+    IdentityMismatch { clone_id: String },
+    #[error("the path is already registered: {local_path}")]
+    PathOccupied { local_path: String },
+    #[error("the worktree record no longer matches the expected observation: {worktree_id}")]
+    WorktreeChanged { worktree_id: String },
 }
 
 impl From<StorageError> for JournalError {
@@ -77,8 +91,45 @@ impl From<StorageError> for JournalError {
                 owner,
             },
             StorageError::ReservationMismatch => Self::ReservationMismatch,
-            StorageError::InvalidInput(_) | StorageError::InvalidData(_) => Self::InvalidInput,
+            StorageError::InvalidInput(_)
+            | StorageError::InvalidData(_)
+            | StorageError::RegistryExists { .. }
+            | StorageError::RegistryMissing { .. }
+            | StorageError::IdentityMismatch { .. }
+            | StorageError::PathOccupied { .. }
+            | StorageError::WorktreeChanged { .. } => Self::InvalidInput,
             StorageError::Database(_)
+            | StorageError::NewerSchema { .. }
+            | StorageError::MigrationFailed { .. } => Self::Unavailable,
+        }
+    }
+}
+
+impl From<StorageError> for RegistryError {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::InvalidInput(field) | StorageError::InvalidData(field) => {
+                Self::InvalidInput(field)
+            }
+            StorageError::RegistryExists { entity, id } => Self::Exists { entity, id },
+            StorageError::RegistryMissing { entity, id } => Self::NotFound { entity, id },
+            StorageError::IdentityMismatch { clone_id } => Self::IdentityMismatch { clone_id },
+            StorageError::PathOccupied { local_path } => Self::PathOccupied { local_path },
+            StorageError::WorktreeChanged { worktree_id } => Self::WorktreeChanged { worktree_id },
+            StorageError::AlreadyExists { operation_id } => Self::Exists {
+                entity: "operation",
+                id: operation_id,
+            },
+            StorageError::NotFound { operation_id } => Self::NotFound {
+                entity: "operation",
+                id: operation_id,
+            },
+            StorageError::Conflict { .. } => Self::InvalidInput("conflicting revision"),
+            StorageError::InvalidTransition { .. }
+            | StorageError::Closed { .. }
+            | StorageError::Locked { .. }
+            | StorageError::ReservationMismatch
+            | StorageError::Database(_)
             | StorageError::NewerSchema { .. }
             | StorageError::MigrationFailed { .. } => Self::Unavailable,
         }
@@ -579,6 +630,261 @@ impl Storage {
         }
         Ok(())
     }
+
+    pub fn register_repository(
+        &mut self,
+        repository: &NewRepositoryRecord,
+    ) -> Result<RepositoryRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(&repository.clone_id, "clone_id")?;
+        require_text(&repository.remote_identity, "remote_identity")?;
+        require_text(&repository.common_directory, "common_directory")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction
+            .query_row(
+                "SELECT clone_id, remote_identity, common_directory, created_at
+                 FROM repositories WHERE clone_id = ?1",
+                [&repository.clone_id],
+                repository_tuple,
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            let existing = repository_from_tuple(existing)?;
+            if existing.remote_identity != repository.remote_identity
+                || existing.common_directory != repository.common_directory
+            {
+                return Err(StorageError::IdentityMismatch {
+                    clone_id: repository.clone_id.clone(),
+                });
+            }
+            return Ok(existing);
+        }
+        let occupied = transaction
+            .query_row(
+                "SELECT clone_id FROM repositories WHERE common_directory = ?1",
+                [&repository.common_directory],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if occupied.is_some() {
+            return Err(StorageError::PathOccupied {
+                local_path: repository.common_directory.clone(),
+            });
+        }
+        transaction.execute(
+            "INSERT INTO repositories (
+                clone_id, remote_identity, common_directory, created_at
+             ) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                repository.clone_id,
+                repository.remote_identity,
+                repository.common_directory,
+                repository.created_at,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(RepositoryRecord {
+            clone_id: repository.clone_id.clone(),
+            remote_identity: repository.remote_identity.clone(),
+            common_directory: repository.common_directory.clone(),
+            created_at: repository.created_at,
+        })
+    }
+
+    pub fn repository(&self, clone_id: &str) -> Result<Option<RepositoryRecord>, StorageError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT clone_id, remote_identity, common_directory, created_at
+                 FROM repositories WHERE clone_id = ?1",
+                [clone_id],
+                repository_tuple,
+            )
+            .optional()?;
+        row.map(repository_from_tuple).transpose()
+    }
+
+    pub fn repository_by_common_dir(
+        &self,
+        common_directory: &str,
+    ) -> Result<Option<RepositoryRecord>, StorageError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT clone_id, remote_identity, common_directory, created_at
+                 FROM repositories WHERE common_directory = ?1",
+                [common_directory],
+                repository_tuple,
+            )
+            .optional()?;
+        row.map(repository_from_tuple).transpose()
+    }
+
+    pub fn register_worktree(
+        &mut self,
+        worktree: &NewWorktreeRecord,
+    ) -> Result<WorktreeRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(&worktree.worktree_id, "worktree_id")?;
+        require_text(&worktree.clone_id, "clone_id")?;
+        require_text(&worktree.local_path, "local_path")?;
+        validate_optional_object_id(worktree.last_head.as_deref(), "last_head")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let repository_exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM repositories WHERE clone_id = ?1)",
+            [&worktree.clone_id],
+            |row| row.get(0),
+        )?;
+        if !repository_exists {
+            return Err(StorageError::RegistryMissing {
+                entity: "repository",
+                id: worktree.clone_id.clone(),
+            });
+        }
+        let existing = transaction
+            .query_row(
+                "SELECT worktree_id, clone_id, local_path, last_head, observed_at
+                 FROM worktrees WHERE worktree_id = ?1",
+                [&worktree.worktree_id],
+                worktree_tuple,
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            let existing = worktree_from_tuple(existing)?;
+            if existing.clone_id == worktree.clone_id && existing.local_path == worktree.local_path
+            {
+                return Ok(existing);
+            }
+            return Err(StorageError::RegistryExists {
+                entity: "worktree",
+                id: worktree.worktree_id.clone(),
+            });
+        }
+        let occupied = transaction
+            .query_row(
+                "SELECT worktree_id FROM worktrees WHERE local_path = ?1",
+                [&worktree.local_path],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if occupied.is_some() {
+            return Err(StorageError::PathOccupied {
+                local_path: worktree.local_path.clone(),
+            });
+        }
+        transaction.execute(
+            "INSERT INTO worktrees (
+                worktree_id, clone_id, local_path, last_head, observed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                worktree.worktree_id,
+                worktree.clone_id,
+                worktree.local_path,
+                worktree.last_head,
+                worktree.observed_at,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(WorktreeRecord {
+            worktree_id: worktree.worktree_id.clone(),
+            clone_id: worktree.clone_id.clone(),
+            local_path: worktree.local_path.clone(),
+            last_head: worktree.last_head.clone(),
+            observed_at: worktree.observed_at,
+        })
+    }
+
+    pub fn worktree(&self, worktree_id: &str) -> Result<Option<WorktreeRecord>, StorageError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT worktree_id, clone_id, local_path, last_head, observed_at
+                 FROM worktrees WHERE worktree_id = ?1",
+                [worktree_id],
+                worktree_tuple,
+            )
+            .optional()?;
+        row.map(worktree_from_tuple).transpose()
+    }
+
+    pub fn worktrees(&self, clone_id: &str) -> Result<Vec<WorktreeRecord>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT worktree_id, clone_id, local_path, last_head, observed_at
+             FROM worktrees WHERE clone_id = ?1 ORDER BY worktree_id ASC",
+        )?;
+        let rows = statement.query_map([clone_id], worktree_tuple)?;
+        let mut worktrees = Vec::new();
+        for row in rows {
+            worktrees.push(worktree_from_tuple(row?)?);
+        }
+        Ok(worktrees)
+    }
+
+    pub fn update_worktree_head(
+        &mut self,
+        worktree_id: &str,
+        expected_head: Option<&str>,
+        last_head: Option<&str>,
+        observed_at: i64,
+    ) -> Result<WorktreeRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(worktree_id, "worktree_id")?;
+        validate_optional_object_id(expected_head, "expected_head")?;
+        validate_optional_object_id(last_head, "last_head")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction
+            .query_row(
+                "SELECT worktree_id, clone_id, local_path, last_head, observed_at
+                 FROM worktrees WHERE worktree_id = ?1",
+                [worktree_id],
+                worktree_tuple,
+            )
+            .optional()?;
+        let existing = existing
+            .map(worktree_from_tuple)
+            .transpose()?
+            .ok_or_else(|| StorageError::RegistryMissing {
+                entity: "worktree",
+                id: worktree_id.to_owned(),
+            })?;
+        if existing.last_head.as_deref() != expected_head {
+            return Err(StorageError::WorktreeChanged {
+                worktree_id: worktree_id.to_owned(),
+            });
+        }
+        transaction.execute(
+            "UPDATE worktrees SET last_head = ?1, observed_at = ?2 WHERE worktree_id = ?3",
+            params![last_head, observed_at, worktree_id],
+        )?;
+        transaction.commit()?;
+        Ok(WorktreeRecord {
+            last_head: last_head.map(str::to_owned),
+            observed_at,
+            ..existing
+        })
+    }
+
+    pub fn remove_worktree(&mut self, worktree_id: &str) -> Result<(), StorageError> {
+        self.ensure_current()?;
+        require_text(worktree_id, "worktree_id")?;
+        let changed = self.connection.execute(
+            "DELETE FROM worktrees WHERE worktree_id = ?1",
+            [worktree_id],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::RegistryMissing {
+                entity: "worktree",
+                id: worktree_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Journal for Storage {
@@ -638,6 +944,56 @@ impl ExecutionStore for Storage {
     ) -> Result<(), JournalError> {
         Storage::release_reservation(self, resource_key, owner, generation)
             .map_err(JournalError::from)
+    }
+}
+
+impl WorktreeRegistry for Storage {
+    fn register_repository(
+        &mut self,
+        repository: &NewRepositoryRecord,
+    ) -> Result<RepositoryRecord, RegistryError> {
+        Storage::register_repository(self, repository).map_err(RegistryError::from)
+    }
+
+    fn repository(&self, clone_id: &str) -> Result<Option<RepositoryRecord>, RegistryError> {
+        Storage::repository(self, clone_id).map_err(RegistryError::from)
+    }
+
+    fn repository_by_common_dir(
+        &self,
+        common_directory: &str,
+    ) -> Result<Option<RepositoryRecord>, RegistryError> {
+        Storage::repository_by_common_dir(self, common_directory).map_err(RegistryError::from)
+    }
+
+    fn register_worktree(
+        &mut self,
+        worktree: &NewWorktreeRecord,
+    ) -> Result<WorktreeRecord, RegistryError> {
+        Storage::register_worktree(self, worktree).map_err(RegistryError::from)
+    }
+
+    fn worktree(&self, worktree_id: &str) -> Result<Option<WorktreeRecord>, RegistryError> {
+        Storage::worktree(self, worktree_id).map_err(RegistryError::from)
+    }
+
+    fn worktrees(&self, clone_id: &str) -> Result<Vec<WorktreeRecord>, RegistryError> {
+        Storage::worktrees(self, clone_id).map_err(RegistryError::from)
+    }
+
+    fn update_worktree_head(
+        &mut self,
+        worktree_id: &str,
+        expected_head: Option<&str>,
+        last_head: Option<&str>,
+        observed_at: i64,
+    ) -> Result<WorktreeRecord, RegistryError> {
+        Storage::update_worktree_head(self, worktree_id, expected_head, last_head, observed_at)
+            .map_err(RegistryError::from)
+    }
+
+    fn remove_worktree(&mut self, worktree_id: &str) -> Result<(), RegistryError> {
+        Storage::remove_worktree(self, worktree_id).map_err(RegistryError::from)
     }
 }
 
@@ -785,4 +1141,56 @@ fn step_from_tuple(tuple: StepTuple) -> Result<StepRecord, StorageError> {
         evidence,
         updated_at,
     })
+}
+
+type RepositoryTuple = (String, String, String, i64);
+
+fn repository_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepositoryTuple> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+fn repository_from_tuple(tuple: RepositoryTuple) -> Result<RepositoryRecord, StorageError> {
+    let (clone_id, remote_identity, common_directory, created_at) = tuple;
+    Ok(RepositoryRecord {
+        clone_id,
+        remote_identity,
+        common_directory,
+        created_at,
+    })
+}
+
+type WorktreeTuple = (String, String, String, Option<String>, i64);
+
+fn worktree_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorktreeTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+    ))
+}
+
+fn worktree_from_tuple(tuple: WorktreeTuple) -> Result<WorktreeRecord, StorageError> {
+    let (worktree_id, clone_id, local_path, last_head, observed_at) = tuple;
+    validate_optional_object_id(last_head.as_deref(), "last_head")?;
+    Ok(WorktreeRecord {
+        worktree_id,
+        clone_id,
+        local_path,
+        last_head,
+        observed_at,
+    })
+}
+
+fn validate_optional_object_id(
+    value: Option<&str>,
+    field: &'static str,
+) -> Result<(), StorageError> {
+    if let Some(value) = value
+        && !(matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(StorageError::InvalidInput(field));
+    }
+    Ok(())
 }

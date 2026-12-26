@@ -10,3 +10,4 @@ pub mod monorepo;
 pub mod release;
 pub mod security;
 pub mod workflow;
+pub mod worktree;
