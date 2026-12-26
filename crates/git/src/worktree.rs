@@ -9,6 +9,13 @@ use std::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeOpenPreview {
+    pub path: PathBuf,
+    pub branch: String,
+    pub head: ObjectId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenedWorktree {
     pub path: PathBuf,
     pub branch: String,
@@ -78,6 +85,25 @@ pub enum WorktreeError {
 }
 
 impl Git {
+    /// Validate a linked worktree creation without changing refs or files.
+    pub async fn preview_worktree_open(
+        &self,
+        expected: &RepositorySnapshot,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        cancel: &CancellationToken,
+    ) -> Result<WorktreeOpenPreview, WorktreeError> {
+        let head = self
+            .validate_worktree_open(expected, root, destination, branch, cancel)
+            .await?;
+        Ok(WorktreeOpenPreview {
+            path: destination.to_path_buf(),
+            branch: branch.to_owned(),
+            head,
+        })
+    }
+
     /// Create a linked worktree and branch inside the managed root.
     ///
     /// The expected snapshot is re-inspected before mutation. Existing dirty
@@ -91,6 +117,46 @@ impl Git {
         branch: &str,
         cancel: &CancellationToken,
     ) -> Result<OpenedWorktree, WorktreeError> {
+        let head = self
+            .validate_worktree_open(expected, root, destination, branch, cancel)
+            .await?;
+        let cwd = expected.location.command_directory();
+        let parent = destination.parent().ok_or(WorktreeError::PathNotAbsolute)?;
+        let created = create_missing_dirs(parent)?;
+        let result = self
+            .worktree_add(cwd, destination, branch, head.as_str(), cancel)
+            .await;
+        if let Err(error) = result {
+            let _ = fs::remove_dir(destination);
+            cleanup_created_dirs(&created);
+            return Err(error);
+        }
+
+        let opened = self.inspect(destination, cancel).await?;
+        match &opened.head {
+            Head::Branch {
+                name,
+                commit: observed,
+            } if name == branch && observed == &head => {}
+            _ => return Err(GitError::InvalidOutput("opened worktree branch").into()),
+        }
+        let snapshot = self.inspect(cwd, cancel).await?;
+        Ok(OpenedWorktree {
+            path: destination.to_path_buf(),
+            branch: branch.to_owned(),
+            head,
+            snapshot,
+        })
+    }
+
+    async fn validate_worktree_open(
+        &self,
+        expected: &RepositorySnapshot,
+        root: &Path,
+        destination: &Path,
+        branch: &str,
+        cancel: &CancellationToken,
+    ) -> Result<ObjectId, WorktreeError> {
         let cwd = expected.location.command_directory();
         validate_destination(root, destination)?;
         let validated = self
@@ -99,8 +165,9 @@ impl Git {
         if crate::snapshot::text_line(&validated, "branch name")? != branch {
             return Err(GitError::InvalidOutput("literal branch name").into());
         }
-        let (Head::Branch { commit, .. } | Head::Detached { commit }) = &expected.head else {
-            return Err(GitError::Unborn.into());
+        let commit = match &expected.head {
+            Head::Branch { commit, .. } | Head::Detached { commit } => commit.clone(),
+            Head::Unborn { .. } => return Err(GitError::Unborn.into()),
         };
         if expected
             .worktrees
@@ -122,33 +189,7 @@ impl Git {
         if self.inspect(cwd, cancel).await? != *expected {
             return Err(GitError::Changed.into());
         }
-
-        let parent = destination.parent().ok_or(WorktreeError::PathNotAbsolute)?;
-        let created = create_missing_dirs(parent)?;
-        let result = self
-            .worktree_add(cwd, destination, branch, commit.as_str(), cancel)
-            .await;
-        if let Err(error) = result {
-            let _ = fs::remove_dir(destination);
-            cleanup_created_dirs(&created);
-            return Err(error);
-        }
-
-        let opened = self.inspect(destination, cancel).await?;
-        match &opened.head {
-            Head::Branch {
-                name,
-                commit: observed,
-            } if name == branch && observed == commit => {}
-            _ => return Err(GitError::InvalidOutput("opened worktree branch").into()),
-        }
-        let snapshot = self.inspect(cwd, cancel).await?;
-        Ok(OpenedWorktree {
-            path: destination.to_path_buf(),
-            branch: branch.to_owned(),
-            head: commit.clone(),
-            snapshot,
-        })
+        Ok(commit)
     }
 
     /// Inspect whether a registered checkout may be removed without forcing it.

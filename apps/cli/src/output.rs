@@ -3,7 +3,7 @@ use arlott_application::{
     inspection::{BranchReport, InspectionError},
 };
 use arlott_domain::commit::{Finding, Severity};
-use arlott_git::{HookError, HookFinding, HookScope, HookSeverity};
+use arlott_git::{HookError, HookFinding, HookScope, HookSeverity, WorktreeError};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
@@ -277,6 +277,98 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn worktree(error: WorktreeError) -> Self {
+        let (exit, key, message) = match error {
+            WorktreeError::Git(error) => {
+                return Self::inspection(InspectionError::Git(error.into()));
+            }
+            WorktreeError::PathNotAbsolute => (
+                2,
+                "worktree.path_not_absolute",
+                "Pass an absolute --root and worktree path.".into(),
+            ),
+            WorktreeError::PathOutsideRoot => (
+                4,
+                "worktree.path_outside_root",
+                "Keep the worktree path inside the managed root.".into(),
+            ),
+            WorktreeError::UnsafePath(reason) => (
+                4,
+                "worktree.unsafe_path",
+                format!("The worktree path is unsafe: {reason}."),
+            ),
+            WorktreeError::PathOccupied => (
+                6,
+                "worktree.path_occupied",
+                "Choose an unoccupied path inside the managed root.".into(),
+            ),
+            WorktreeError::BranchOccupied(branch) => (
+                6,
+                "worktree.branch_occupied",
+                format!("Branch {branch} is already checked out in another worktree."),
+            ),
+            WorktreeError::BranchExists(branch) => (
+                6,
+                "worktree.branch_exists",
+                format!("Branch {branch} already exists. Choose a new branch name."),
+            ),
+            WorktreeError::NotRegistered => (
+                6,
+                "worktree.not_registered",
+                "Select a registered worktree path from arlott worktree list.".into(),
+            ),
+            WorktreeError::Bare => (
+                6,
+                "worktree.bare",
+                "Bare repositories do not have removable worktrees.".into(),
+            ),
+            WorktreeError::Locked => (
+                6,
+                "worktree.locked",
+                "Unlock the worktree before removing it.".into(),
+            ),
+            WorktreeError::HeadDrift => (
+                6,
+                "worktree.head_drift",
+                "The worktree HEAD no longer matches --head. Review it with arlott worktree list."
+                    .into(),
+            ),
+            WorktreeError::Dirty => (
+                6,
+                "worktree.dirty",
+                "Commit, stash or remove local changes and untracked files before removal.".into(),
+            ),
+            WorktreeError::MissingDirectory => (
+                6,
+                "worktree.missing_directory",
+                "The directory is missing. Use arlott worktree prune --confirm to remove the stale registration."
+                    .into(),
+            ),
+            WorktreeError::Replaced => (
+                6,
+                "worktree.replaced",
+                "The directory no longer matches the registered checkout. Review it before cleanup."
+                    .into(),
+            ),
+            WorktreeError::Io(error) => (
+                7,
+                "worktree.io_failed",
+                format!("The worktree filesystem check failed: {error}"),
+            ),
+            WorktreeError::RemovalIncomplete => (
+                6,
+                "worktree.removal_incomplete",
+                "Git left the worktree directory or registration behind. Inspect it before retrying."
+                    .into(),
+            ),
+        };
+        Self {
+            exit,
+            key,
+            message,
+            details: None,
+        }
+    }
     pub fn workflow(error: arlott_domain::workflow::Error) -> Self {
         use arlott_domain::workflow::Error;
         let (key, message) = match error {
@@ -402,6 +494,11 @@ pub(super) enum Report {
         findings: Vec<HookFinding>,
         fail_on_error: bool,
     },
+    Worktree {
+        command: &'static str,
+        data: Value,
+        exit: u8,
+    },
     Config {
         command: &'static str,
         data: Value,
@@ -448,6 +545,7 @@ impl Report {
             {
                 1
             }
+            Self::Worktree { exit, .. } => *exit,
             _ => 0,
         }
     }
@@ -549,6 +647,7 @@ impl Report {
             }
             Self::Config { command, data }
             | Self::Structured { command, data }
+            | Self::Worktree { command, data, .. }
             | Self::Release { command, data } => {
                 (Some(*command), data.clone(), json!([]), json!([]))
             }
@@ -671,12 +770,110 @@ impl Report {
                 findings,
                 ..
             } => write_hooks_text(writer, command, data, findings),
+            Self::Worktree { command, data, .. } => write_worktree_text(writer, command, data),
             Self::Release { data, .. } => writeln!(writer, "{data:#}"),
             Self::Config { data, .. } | Self::Structured { data, .. } => {
                 writeln!(writer, "{data:#}")
             }
             Self::Error { .. } => Ok(()),
         }
+    }
+}
+
+fn write_worktree_text(writer: &mut impl Write, command: &str, data: &Value) -> io::Result<()> {
+    match command {
+        "worktree list" => {
+            let worktrees = data["worktrees"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if worktrees.is_empty() {
+                return writeln!(writer, "No registered worktrees");
+            }
+            for worktree in worktrees {
+                let path = worktree["path"].as_str().unwrap_or("");
+                let branch = worktree["branch"].as_str().unwrap_or("(detached)");
+                let head = worktree["head"].as_str().unwrap_or("-");
+                let mut flags = Vec::new();
+                if worktree["bare"].as_bool().unwrap_or(false) {
+                    flags.push("bare");
+                }
+                if worktree["locked"].as_bool().unwrap_or(false) {
+                    flags.push("locked");
+                }
+                if worktree["prunable"].as_bool().unwrap_or(false) {
+                    flags.push("prunable");
+                }
+                if flags.is_empty() {
+                    writeln!(writer, "{path} {branch} {head}")?;
+                } else {
+                    writeln!(writer, "{path} {branch} {head} [{}]", flags.join(", "))?;
+                }
+            }
+            Ok(())
+        }
+        "worktree open" => {
+            if data["preview"].as_bool().unwrap_or(false) {
+                writeln!(
+                    writer,
+                    "Preview worktree {} at {} from {}; pass --confirm to create.",
+                    data["branch"].as_str().unwrap_or(""),
+                    data["path"].as_str().unwrap_or(""),
+                    data["head"].as_str().unwrap_or(""),
+                )
+            } else {
+                writeln!(writer, "{}", data["path"].as_str().unwrap_or(""))
+            }
+        }
+        "worktree remove" => {
+            let path = data["path"].as_str().unwrap_or("");
+            if data["removed"].as_bool().unwrap_or(false) {
+                return writeln!(writer, "Removed worktree {path}");
+            }
+            if data["removable"].as_bool().unwrap_or(false) {
+                return writeln!(
+                    writer,
+                    "Worktree {path} is removable at {}; pass --confirm to remove.",
+                    data["trackedHead"].as_str().unwrap_or(""),
+                );
+            }
+            let blockers: Vec<&str> = data["blockers"]
+                .as_array()
+                .map(|blockers| blockers.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            writeln!(
+                writer,
+                "Worktree {path} is not removable: {}",
+                blockers.join(", ")
+            )
+        }
+        "worktree prune" => {
+            if data["preview"].as_bool().unwrap_or(false) {
+                let prunable = data["prunableRegistrations"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if prunable.is_empty() {
+                    return writeln!(writer, "No stale worktree registrations");
+                }
+                for registration in prunable {
+                    writeln!(
+                        writer,
+                        "Prunable {}",
+                        registration["path"].as_str().unwrap_or("")
+                    )?;
+                }
+                writeln!(writer, "Pass --confirm to prune stale registrations")
+            } else {
+                let pruned = data["prunedRegistrations"].as_array().map_or(0, Vec::len);
+                if pruned == 0 {
+                    writeln!(writer, "No stale worktree registrations were pruned")
+                } else {
+                    writeln!(writer, "Pruned {pruned} stale worktree registrations")
+                }
+            }
+        }
+        _ => writeln!(writer, "{data:#}"),
     }
 }
 

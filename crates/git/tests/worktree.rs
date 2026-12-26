@@ -89,6 +89,20 @@ async fn opens_a_hotfix_worktree_while_a_dirty_feature_checkout_is_preserved() {
         .await
         .expect("inspect main");
     let feature_path = root.join("feature");
+    let preview = git
+        .preview_worktree_open(&initial, &root, &feature_path, "feature/demo", &cancel)
+        .await
+        .expect("preview feature");
+    assert_eq!(preview.path, feature_path);
+    assert_eq!(preview.branch, "feature/demo");
+    assert_eq!(preview.head.as_str(), base);
+    assert!(!feature_path.exists());
+    assert_eq!(
+        git.inspect(&fixture.repository, &cancel)
+            .await
+            .expect("unchanged after preview"),
+        initial
+    );
     let feature = git
         .open_worktree(&initial, &root, &feature_path, "feature/demo", &cancel)
         .await
@@ -219,6 +233,17 @@ async fn rejects_unsafe_worktree_paths_and_stale_snapshots_before_mutation() {
 
     let outside = fixture.base.join("outside");
     fs::create_dir(&outside).expect("outside directory");
+    assert!(matches!(
+        git.preview_worktree_open(
+            &snapshot,
+            &root,
+            &outside.join("escape"),
+            "feature/outside",
+            &cancel,
+        )
+        .await,
+        Err(WorktreeError::PathOutsideRoot)
+    ));
     assert!(matches!(
         git.open_worktree(
             &snapshot,

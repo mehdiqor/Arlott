@@ -7,6 +7,7 @@ mod output;
 mod release;
 mod trust;
 mod workflow;
+mod worktree;
 
 use arlott_application::inspection;
 use arlott_git::{CancellationToken, Git};
@@ -50,6 +51,8 @@ enum Command {
     Trust(trust::Options),
     /// Install, inspect and repair owned Git hook dispatchers.
     Hooks(hooks::Options),
+    /// List, create, remove and prune worktrees.
+    Worktree(worktree::Options),
     /// Preview a versioned release.
     Release(release::Release),
     /// Generate a release changelog preview.
@@ -82,6 +85,7 @@ impl Command {
             Self::Config(options) => options.name(),
             Self::Trust(options) => options.name(),
             Self::Hooks(options) => options.name(),
+            Self::Worktree(options) => options.name(),
             Self::Release(_) => "release preview",
             Self::Changelog(_) => "changelog generate",
             Self::Workflow(options) => options.name(),
@@ -194,6 +198,9 @@ async fn execute(
         }
         Command::Trust(options) => return trust::run(options, &directory, &git, cancel).await,
         Command::Hooks(options) => return hooks::run(options, &directory, &git, cancel).await,
+        Command::Worktree(options) => {
+            return worktree::run(options, &directory, &git, cancel).await;
+        }
         Command::Release(options) => {
             return release::preview(options, &directory, &git, cancel).await;
         }

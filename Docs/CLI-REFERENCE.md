@@ -53,6 +53,10 @@ Pass `--trusted POLICY.yaml` from a protected source to enforce its mandatory se
 
 Use `arlott trust inspect` to preview a content manifest and `trust grant` to save the reviewed digest in the operating system credential store. `trust status` checks the current manifest and `trust revoke` removes its grant. See [trust commands](SECURITY.md#installed-trust-commands) for required manifest inputs.
 
+## Worktree management
+
+Use `arlott worktree list` to inspect registered worktrees with their path, HEAD, branch, locked, bare and prunable state. `arlott worktree open --root PATH --path PATH --branch NAME` (alias `worktree add`) validates path containment, symlinks, case collisions, branch occupancy and existing refs without changing refs or files; pass `--confirm` to create the linked checkout and print its path in text mode. `arlott worktree remove PATH --head OBJECT_ID` previews cleanup blockers against the expected HEAD shown by `worktree list`; pass `--confirm` to remove only a clean, unlocked checkout at that exact tip. `arlott worktree prune` previews stale registrations and `--confirm` prunes registration metadata without deleting any directory. `worktree remove` exits 6 when blockers remain; JSON reports stable blocker IDs and the open/remove/prune preview state. Workflow-integrated worktree operations and shared execution reservations remain pending T11/T15.
+
 ## Hook management
 
 Use `arlott hooks status` and `arlott hooks doctor` to inspect repository-local, per-worktree and user-global dispatchers, detected Husky, Lefthook and pre-commit managers, existing hooks and repair findings without changing configuration or files. `hooks doctor` exits 1 when an error finding exists and prints a repair digest and diff. `hooks repair --digest DIGEST` applies only that previewed plan and rejects a stale digest with exit 6.

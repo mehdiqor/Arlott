@@ -26,7 +26,9 @@ use std::{
     time::Duration,
 };
 pub use tokio_util::sync::CancellationToken;
-pub use worktree::{OpenedWorktree, WorktreeBlocker, WorktreeCleanup, WorktreeError};
+pub use worktree::{
+    OpenedWorktree, WorktreeBlocker, WorktreeCleanup, WorktreeError, WorktreeOpenPreview,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
