@@ -114,6 +114,7 @@ dependencies = [
  "arlott-storage",
  "clap",
  "dunce",
+ "getrandom 0.4.4",
  "serde_json",
  "tempfile",
  "tokio",

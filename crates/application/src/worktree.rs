@@ -55,6 +55,7 @@ pub fn plan_open(
     root: &str,
     path: &str,
     minimum_free_bytes: u64,
+    attempt: Option<&str>,
 ) -> Result<ExecutionPlan, ExecutionError> {
     let [create, checkout] = route.steps.as_slice() else {
         return Err(ExecutionError::InvalidPlan(
@@ -99,6 +100,7 @@ pub fn plan_open(
             minimum_free_bytes.to_string(),
         ],
         "open-worktree",
+        attempt,
     )
 }
 
@@ -107,6 +109,7 @@ pub fn plan_remove(
     repository: &str,
     policy_digest: &str,
     record: &WorktreeRecord,
+    attempt: Option<&str>,
 ) -> Result<ExecutionPlan, ExecutionError> {
     worktree_plan(
         repository,
@@ -121,6 +124,7 @@ pub fn plan_remove(
             record.last_head.clone().unwrap_or_default(),
         ],
         "remove-worktree",
+        attempt,
     )
 }
 
@@ -134,6 +138,7 @@ fn worktree_plan(
     expected_refs: BTreeMap<String, Option<String>>,
     guards: Vec<String>,
     effect: &str,
+    attempt: Option<&str>,
 ) -> Result<ExecutionPlan, ExecutionError> {
     let mut resources = vec![
         format!("repository:{repository}"),
@@ -162,12 +167,17 @@ fn worktree_plan(
         expected_refs,
         vec![step],
     )?;
-    let operation = digest_fields([
+    let mut fields = vec![
         "arlott-worktree-operation-v1",
         repository,
         &plan.plan_digest,
-    ]);
-    plan.binding_digest = operation.clone();
+    ];
+    fields.extend(attempt);
+    let operation = digest_fields(fields);
+    plan.binding_digest = match attempt {
+        Some(attempt) => format!("{attempt}.{operation}"),
+        None => operation.clone(),
+    };
     plan.operation_id = operation;
     Ok(plan)
 }

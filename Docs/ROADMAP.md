@@ -72,6 +72,8 @@ Each R ID maps to an [acceptance scenario](REQUIREMENTS.md). Use the [backlog](I
 
 - [ ] D06 · Windows Git path compatibility · Proposed follow-up for hooks (T12). The [Windows run](https://github.com/mehdiqor/Arlott/actions/runs/51978641031/job/160709743803) stopped in two CLI hook fixtures when Git for Windows received verbatim paths from Rust canonicalization. T14 simplifies compatible paths at the Git worktree boundary and now regression-tests an explicit verbatim path. The workspace runs all test suites even when another suite fails, so verify T14 on Windows and use the failing hook fixtures to qualify T12 separately.
 
+- [x] D07 · Workflow worktree approvals · A fresh preview issues a new operation attempt even when its branch, source and destination match an earlier completed workflow. Replaying the original approval still returns its original receipt. The CLI worktree fixture verifies reopening a cleaned path after deleting the old branch. Depends on T14's operation journal. [Verification](knowledge/worktree-isolation-registry.md#consequences-and-verification).
+
 ## Parallel desktop track
 
 T33–T37 cover the Tauri desktop, hybrid Git graph, Canvas/WebGL views and complete Git workflows. T33 passed after T02 and T03. T34 passed after T02. T35 passed after T33 and T34. T36 also requires T15. T37 blocks T30 and T31. T32 remains the final review.

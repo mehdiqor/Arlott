@@ -739,7 +739,7 @@ fn workflow_approves_hotfix_and_cleanup_with_durable_registry_receipts() {
     );
     assert_eq!(
         store
-            .operation(digest)
+            .operation(id)
             .expect("read operation")
             .expect("open operation")
             .state,
@@ -747,7 +747,7 @@ fn workflow_approves_hotfix_and_cleanup_with_durable_registry_receipts() {
     );
     assert_eq!(
         store
-            .step(digest, "open-worktree")
+            .step(id, "open-worktree")
             .expect("read step")
             .expect("applied step")
             .status,
@@ -764,6 +764,7 @@ fn workflow_approves_hotfix_and_cleanup_with_durable_registry_receipts() {
         path_str(&config),
     ];
     let cleanup = json(&fixture.arlott(&clean), 0)["data"].clone();
+    let cleanup_operation = cleanup["operationId"].as_str().expect("cleanup operation");
     let cleanup_digest = cleanup["bindingDigest"].as_str().expect("cleanup approval");
     let mut confirm = clean.to_vec();
     confirm.extend(["--approve", cleanup_digest]);
@@ -792,13 +793,30 @@ fn workflow_approves_hotfix_and_cleanup_with_durable_registry_receipts() {
     assert!(store.worktree(id).expect("read registry").is_none());
     assert_eq!(
         store
-            .step(cleanup_digest, "remove-worktree")
+            .step(cleanup_operation, "remove-worktree")
             .expect("read step")
             .expect("applied step")
             .status,
         StepStatus::Applied
     );
     assert_eq!(json(&fixture.arlott(&confirm), 0)["data"]["preview"], false);
+
+    fixture.git_ok(&["branch", "-D", "hotfix/urgent"]);
+    let new_preview = json(&fixture.arlott(&start), 0);
+    let new_id = new_preview["data"]["worktreeId"]
+        .as_str()
+        .expect("new worktree ID");
+    assert_ne!(new_id, id);
+    let new_digest = new_preview["data"]["bindingDigest"]
+        .as_str()
+        .expect("new approval");
+    approve.pop();
+    approve.push(new_digest);
+    assert_eq!(
+        json(&fixture.arlott(&approve), 0)["data"]["worktreeId"],
+        new_id
+    );
+    assert!(hotfix.is_dir());
 }
 
 #[cfg(unix)]
@@ -936,6 +954,9 @@ exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
         path_str(&config),
     ];
     let preview = json(&fixture.arlott(&cleanup), 0);
+    let cleanup_operation = preview["data"]["operationId"]
+        .as_str()
+        .expect("cleanup operation");
     let digest = preview["data"]["bindingDigest"]
         .as_str()
         .expect("cleanup approval");
@@ -961,7 +982,7 @@ exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
     );
     assert_eq!(
         store
-            .step(digest, "remove-worktree")
+            .step(cleanup_operation, "remove-worktree")
             .expect("step lookup")
             .expect("completed step")
             .status,

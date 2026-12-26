@@ -18,7 +18,7 @@ const allowedRegistryDependencies = new Map([
   ['arlott-manifests', new Set(['roxmltree', 'serde', 'serde_json', 'semver', 'thiserror', 'toml'])],
   ['arlott-security', new Set(['keyring', 'regex', 'rustix', 'secrecy', 'serde', 'serde_json', 'sha2', 'tempfile', 'thiserror', 'url'])],
   ['arlott-storage', new Set(['rusqlite', 'serde_json', 'tempfile', 'thiserror'])],
-  ['arlott', new Set(['clap', 'dunce', 'serde_json', 'tempfile', 'tokio'])],
+  ['arlott', new Set(['clap', 'dunce', 'getrandom', 'serde_json', 'tempfile', 'tokio'])],
   ['arlott-config', new Set(['jiff', 'jsonschema', 'serde', 'serde_json', 'sha2', 'thiserror', 'yaml-rust2'])],
   ['arlott-git', new Set(['command-group', 'dunce', 'gix', 'rustix', 'serde', 'serde_json', 'sha2', 'tempfile', 'thiserror', 'tokio', 'tokio-util'])],
 ]);

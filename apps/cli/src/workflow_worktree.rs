@@ -101,12 +101,14 @@ pub(super) async fn start(
         },
     )
     .map_err(Diagnostic::workflow)?;
+    let attempt = approval_attempt(options.approve.as_deref())?;
     let plan = registry::plan_open(
         &route,
         path_text(&common)?,
         path_text(&options.root)?,
         path_text(&options.path)?,
         options.minimum_free_bytes,
+        attempt.as_deref(),
     )
     .map_err(Diagnostic::workflow_execution)?;
     verify_approval(&plan, options.approve.as_deref())?;
@@ -220,8 +222,14 @@ pub(super) async fn cleanup(
     if record.clone_id != repository.clone_id {
         return Err(Diagnostic::worktree(WorktreeError::NotRegistered));
     }
-    let plan = registry::plan_remove(path_text(&common)?, policy_digest, &record)
-        .map_err(Diagnostic::workflow_execution)?;
+    let attempt = approval_attempt(options.approve.as_deref())?;
+    let plan = registry::plan_remove(
+        path_text(&common)?,
+        policy_digest,
+        &record,
+        attempt.as_deref(),
+    )
+    .map_err(Diagnostic::workflow_execution)?;
     verify_approval(&plan, options.approve.as_deref())?;
     let path = PathBuf::from(&record.local_path);
     let same_checkout = fs::canonicalize(source.location.command_directory())
@@ -301,8 +309,9 @@ fn cleanup_record(store: &Storage, options: &CleanupOptions) -> Result<WorktreeR
     }
     let missing = || Diagnostic::worktree(WorktreeError::NotRegistered);
     let approval = options.approve.as_deref().ok_or_else(missing)?;
+    let operation = approval.split_once('.').map_or(approval, |(_, id)| id);
     let step = store
-        .step(approval, "remove-worktree")
+        .step(operation, "remove-worktree")
         .map_err(|_| Diagnostic::workflow_state())?
         .ok_or_else(missing)?;
     let evidence = step.evidence.as_deref().ok_or_else(missing)?;
@@ -374,6 +383,18 @@ impl Cancellation for RunCancellation<'_> {
     fn is_cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
+}
+
+/// Give a fresh preview a new attempt while preserving exact approval replay.
+fn approval_attempt(approval: Option<&str>) -> Result<Option<String>, Diagnostic> {
+    if let Some(approval) = approval {
+        return Ok(approval
+            .split_once('.')
+            .map(|(attempt, _)| attempt.to_owned()));
+    }
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| Diagnostic::workflow_state())?;
+    Ok(Some(format!("{:032x}", u128::from_be_bytes(bytes))))
 }
 
 fn verify_approval(plan: &ExecutionPlan, approval: Option<&str>) -> Result<(), Diagnostic> {
