@@ -52,7 +52,7 @@ pub struct EventRecord {
     pub occurred_at: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum JournalError {
     Conflict {
         expected: u64,
@@ -67,6 +67,11 @@ pub enum JournalError {
     Closed,
     InvalidInput,
     Unavailable,
+    Locked {
+        resource_key: String,
+        owner: String,
+    },
+    ReservationMismatch,
 }
 
 impl fmt::Display for JournalError {
@@ -84,6 +89,19 @@ impl fmt::Display for JournalError {
             Self::Closed => write!(formatter, "the operation is already terminal"),
             Self::InvalidInput => write!(formatter, "the operation journal input is invalid"),
             Self::Unavailable => write!(formatter, "the operation journal is unavailable"),
+            Self::Locked {
+                resource_key,
+                owner,
+            } => write!(
+                formatter,
+                "the resource {resource_key} is already held by {owner}"
+            ),
+            Self::ReservationMismatch => {
+                write!(
+                    formatter,
+                    "the reservation owner or generation no longer matches"
+                )
+            }
         }
     }
 }

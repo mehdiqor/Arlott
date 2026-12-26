@@ -7,11 +7,16 @@ pub use migrations::SCHEMA_VERSION;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use arlott_application::execution::{
+    ExecutionStore, NewStep, Reservation, ReservationRequest, StepPreparation, StepRecord,
+    StepResultUpdate, StepStatus,
+};
 use arlott_application::journal::{
     EventRecord, Journal, JournalError, NewEvent, NewOperation, OperationRecord,
 };
 use arlott_domain::operation::OperationState;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchemaStatus {
@@ -40,6 +45,10 @@ pub enum StorageError {
     },
     #[error("the operation is already terminal: {operation_id}")]
     Closed { operation_id: String },
+    #[error("the resource is already held by {owner}: {resource_key}")]
+    Locked { resource_key: String, owner: String },
+    #[error("the reservation owner or generation no longer matches")]
+    ReservationMismatch,
     #[error(
         "the operation journal schema {found} is newer than supported schema {supported}; opening for diagnostics only"
     )]
@@ -60,6 +69,14 @@ impl From<StorageError> for JournalError {
             StorageError::AlreadyExists { .. } => Self::AlreadyExists,
             StorageError::InvalidTransition { from, to } => Self::InvalidTransition { from, to },
             StorageError::Closed { .. } => Self::Closed,
+            StorageError::Locked {
+                resource_key,
+                owner,
+            } => Self::Locked {
+                resource_key,
+                owner,
+            },
+            StorageError::ReservationMismatch => Self::ReservationMismatch,
             StorageError::InvalidInput(_) | StorageError::InvalidData(_) => Self::InvalidInput,
             StorageError::Database(_)
             | StorageError::NewerSchema { .. }
@@ -345,6 +362,223 @@ impl Storage {
         }
         Ok(events)
     }
+
+    pub fn insert_step(&mut self, step: &NewStep) -> Result<StepRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(&step.operation_id, "operation_id")?;
+        require_text(&step.step_id, "step_id")?;
+        require_text(&step.action, "action")?;
+        let dependencies = serde_json::to_string(&step.dependencies)
+            .map_err(|_| StorageError::InvalidInput("dependencies"))?;
+        let expected_refs = serde_json::to_string(&step.expected_refs)
+            .map_err(|_| StorageError::InvalidInput("expected_refs"))?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(\n                SELECT 1 FROM steps WHERE operation_id = ?1 AND step_id = ?2\n             )",
+            params![step.operation_id, step.step_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(StorageError::AlreadyExists {
+                operation_id: format!("{}:{}", step.operation_id, step.step_id),
+            });
+        }
+        transaction.execute(
+            "INSERT INTO steps (\n                operation_id, step_id, dependencies, action, expected_refs,\n                effect_key, status, attempt, evidence, updated_at\n             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'pending', 0, NULL, ?6)",
+            params![
+                step.operation_id,
+                step.step_id,
+                dependencies,
+                step.action,
+                expected_refs,
+                step.updated_at,
+            ],
+        )?;
+        let record = load_step(&transaction, &step.operation_id, &step.step_id)?
+            .ok_or(StorageError::InvalidData("step"))?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    pub fn step(
+        &self,
+        operation_id: &str,
+        step_id: &str,
+    ) -> Result<Option<StepRecord>, StorageError> {
+        load_step(&self.connection, operation_id, step_id)
+    }
+
+    pub fn steps(&self, operation_id: &str) -> Result<Vec<StepRecord>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT operation_id, step_id, dependencies, action, expected_refs,\n                    effect_key, status, attempt, evidence, updated_at\n             FROM steps WHERE operation_id = ?1 ORDER BY rowid ASC",
+        )?;
+        let rows = statement.query_map([operation_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, i64>(9)?,
+            ))
+        })?;
+        let mut steps = Vec::new();
+        for row in rows {
+            steps.push(step_from_tuple(row?)?);
+        }
+        Ok(steps)
+    }
+
+    pub fn prepare_step(
+        &mut self,
+        preparation: &StepPreparation,
+    ) -> Result<StepRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(&preparation.operation_id, "operation_id")?;
+        require_text(&preparation.step_id, "step_id")?;
+        require_text(&preparation.effect_key, "effect_key")?;
+        require_text(&preparation.intent, "intent")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE steps\n             SET effect_key = ?1, status = 'prepared', attempt = attempt + 1,\n                 evidence = ?2, updated_at = ?3\n             WHERE operation_id = ?4 AND step_id = ?5 AND status = 'pending'",
+            params![
+                preparation.effect_key,
+                preparation.intent,
+                preparation.updated_at,
+                preparation.operation_id,
+                preparation.step_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::InvalidInput("step status"));
+        }
+        let record = load_step(
+            &transaction,
+            &preparation.operation_id,
+            &preparation.step_id,
+        )?
+        .ok_or(StorageError::NotFound {
+            operation_id: preparation.operation_id.clone(),
+        })?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    pub fn finish_step(&mut self, result: &StepResultUpdate) -> Result<StepRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(&result.operation_id, "operation_id")?;
+        require_text(&result.step_id, "step_id")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE steps\n             SET status = ?1, evidence = ?2, updated_at = ?3\n             WHERE operation_id = ?4 AND step_id = ?5 AND status = 'prepared'",
+            params![
+                result.status.as_str(),
+                result.evidence,
+                result.updated_at,
+                result.operation_id,
+                result.step_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::InvalidInput("step status"));
+        }
+        let record = load_step(&transaction, &result.operation_id, &result.step_id)?.ok_or(
+            StorageError::NotFound {
+                operation_id: result.operation_id.clone(),
+            },
+        )?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    pub fn acquire_reservation(
+        &mut self,
+        request: &ReservationRequest,
+    ) -> Result<Reservation, StorageError> {
+        self.ensure_current()?;
+        require_text(&request.resource_key, "resource_key")?;
+        require_text(&request.owner, "owner")?;
+        if request.lease_expires_at <= request.now {
+            return Err(StorageError::InvalidInput("lease_expires_at"));
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction
+            .query_row(
+                "SELECT owner, generation, lease_expires_at\n                 FROM reservations WHERE resource_key = ?1",
+                [&request.resource_key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let generation = match existing {
+            None => 1,
+            Some((current_owner, generation, lease_expires_at)) => {
+                if current_owner != request.owner && lease_expires_at > request.now {
+                    return Err(StorageError::Locked {
+                        resource_key: request.resource_key.clone(),
+                        owner: current_owner,
+                    });
+                }
+                to_u64(generation, "reservation generation")?
+                    .checked_add(1)
+                    .ok_or(StorageError::InvalidData("reservation generation overflow"))?
+            }
+        };
+        transaction.execute(
+            "INSERT INTO reservations (\n                resource_key, owner, generation, lease_expires_at, heartbeat_at\n             ) VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT(resource_key) DO UPDATE SET\n                owner = excluded.owner,\n                generation = excluded.generation,\n                lease_expires_at = excluded.lease_expires_at,\n                heartbeat_at = excluded.heartbeat_at",
+            params![
+                request.resource_key,
+                request.owner,
+                to_i64(generation)?,
+                request.lease_expires_at,
+                request.now,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(Reservation {
+            resource_key: request.resource_key.clone(),
+            owner: request.owner.clone(),
+            generation,
+            lease_expires_at: request.lease_expires_at,
+            heartbeat_at: request.now,
+        })
+    }
+
+    pub fn release_reservation(
+        &mut self,
+        resource_key: &str,
+        owner: &str,
+        generation: u64,
+    ) -> Result<(), StorageError> {
+        self.ensure_current()?;
+        require_text(resource_key, "resource_key")?;
+        require_text(owner, "owner")?;
+        let changed = self.connection.execute(
+            "DELETE FROM reservations\n             WHERE resource_key = ?1 AND owner = ?2 AND generation = ?3",
+            params![resource_key, owner, to_i64(generation)?],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::ReservationMismatch);
+        }
+        Ok(())
+    }
 }
 
 impl Journal for Storage {
@@ -365,6 +599,45 @@ impl Journal for Storage {
 
     fn events(&self, operation_id: &str) -> Result<Vec<EventRecord>, JournalError> {
         Storage::events(self, operation_id).map_err(JournalError::from)
+    }
+}
+
+impl ExecutionStore for Storage {
+    fn insert_step(&mut self, step: &NewStep) -> Result<StepRecord, JournalError> {
+        Storage::insert_step(self, step).map_err(JournalError::from)
+    }
+
+    fn step(&self, operation_id: &str, step_id: &str) -> Result<Option<StepRecord>, JournalError> {
+        Storage::step(self, operation_id, step_id).map_err(JournalError::from)
+    }
+
+    fn steps(&self, operation_id: &str) -> Result<Vec<StepRecord>, JournalError> {
+        Storage::steps(self, operation_id).map_err(JournalError::from)
+    }
+
+    fn prepare_step(&mut self, preparation: &StepPreparation) -> Result<StepRecord, JournalError> {
+        Storage::prepare_step(self, preparation).map_err(JournalError::from)
+    }
+
+    fn finish_step(&mut self, result: &StepResultUpdate) -> Result<StepRecord, JournalError> {
+        Storage::finish_step(self, result).map_err(JournalError::from)
+    }
+
+    fn acquire_reservation(
+        &mut self,
+        request: &ReservationRequest,
+    ) -> Result<Reservation, JournalError> {
+        Storage::acquire_reservation(self, request).map_err(JournalError::from)
+    }
+
+    fn release_reservation(
+        &mut self,
+        resource_key: &str,
+        owner: &str,
+        generation: u64,
+    ) -> Result<(), JournalError> {
+        Storage::release_reservation(self, resource_key, owner, generation)
+            .map_err(JournalError::from)
     }
 }
 
@@ -435,6 +708,81 @@ fn operation_from_tuple(tuple: OperationTuple) -> Result<OperationRecord, Storag
         state: OperationState::parse(&state).ok_or(StorageError::InvalidData("operation state"))?,
         generation: to_u64(generation, "operation generation")?,
         created_at,
+        updated_at,
+    })
+}
+
+type StepTuple = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    Option<String>,
+    i64,
+);
+
+fn load_step(
+    connection: &Connection,
+    operation_id: &str,
+    step_id: &str,
+) -> Result<Option<StepRecord>, StorageError> {
+    let row = connection
+        .query_row(
+            "SELECT operation_id, step_id, dependencies, action, expected_refs,
+                    effect_key, status, attempt, evidence, updated_at
+             FROM steps WHERE operation_id = ?1 AND step_id = ?2",
+            params![operation_id, step_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, i64>(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(step_from_tuple).transpose()
+}
+
+fn step_from_tuple(tuple: StepTuple) -> Result<StepRecord, StorageError> {
+    let (
+        operation_id,
+        step_id,
+        dependencies,
+        action,
+        expected_refs,
+        effect_key,
+        status,
+        attempt,
+        evidence,
+        updated_at,
+    ) = tuple;
+    let dependencies = serde_json::from_str::<Vec<String>>(&dependencies)
+        .map_err(|_| StorageError::InvalidData("step dependencies"))?;
+    let expected_refs = serde_json::from_str::<BTreeMap<String, Option<String>>>(&expected_refs)
+        .map_err(|_| StorageError::InvalidData("step expected refs"))?;
+    let attempt = u32::try_from(attempt).map_err(|_| StorageError::InvalidData("step attempt"))?;
+    Ok(StepRecord {
+        operation_id,
+        step_id,
+        dependencies,
+        action,
+        expected_refs,
+        effect_key,
+        status: StepStatus::parse(&status).ok_or(StorageError::InvalidData("step status"))?,
+        attempt,
+        evidence,
         updated_at,
     })
 }

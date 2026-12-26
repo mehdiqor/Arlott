@@ -48,6 +48,7 @@ Establish the safety boundary before any automatic writes.
   - Partial. Local schema upgrades with a recoverable backup, event journal, state transitions and compare-and-swap appends pass `cargo test -p arlott-storage --locked` on Windows x64. Remote identity and checkpoint schema remain pending T04 provider evidence. [Journal evidence](knowledge/sqlite-journal-migrations.md).
 - [ ] **T11 · Implement preview, approval modes, resource locks, cancellation and reconciliation.** R09 · Requires T08, T09, T10.
   - Kill before and after each local write. Rerun without duplicate effects. Preserve user edits.
+  - Partial. `cargo test --workspace --all-features --locked` passed on Windows x64. Local previews, digest-bound safe/interactive/automated consent, generation-checked SQLite resource leases, cancellation, crash adoption, inconclusive-evidence stop and user-edit preservation pass the [execution fixtures](../crates/storage/tests/execution.rs). See [execution evidence](knowledge/execution-approval-reconciliation.md). Real Git/provider effect adapters, CLI `--dry-run`/`--mode` mapping and remote reconciliation remain pending T10/T04 and the first mutating workflow command in T15.
 - [ ] **T12 · Install owned dispatchers and recovery-aware removal.** R10 · Requires T09, T11.
   - Pass L04, coexistence, repeated install, external edits and missing tool tests.
 - [ ] **T13 · Run hook task graphs and forward Git events.** R10 · Requires T12.

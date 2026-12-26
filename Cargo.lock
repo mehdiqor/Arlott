@@ -123,6 +123,9 @@ version = "0.1.0"
 dependencies = [
  "arlott-domain",
  "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -200,6 +203,7 @@ dependencies = [
  "arlott-application",
  "arlott-domain",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
