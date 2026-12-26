@@ -1,6 +1,7 @@
 mod commit;
 mod config;
 mod history;
+mod hooks;
 mod monorepo;
 mod output;
 mod release;
@@ -47,6 +48,8 @@ enum Command {
     Workflow(workflow::Options),
     /// Inspect and manage content-bound trust grants.
     Trust(trust::Options),
+    /// Install, inspect and repair owned Git hook dispatchers.
+    Hooks(hooks::Options),
     /// Preview a versioned release.
     Release(release::Release),
     /// Generate a release changelog preview.
@@ -78,6 +81,7 @@ impl Command {
             Self::Commit(_) => "commit",
             Self::Config(options) => options.name(),
             Self::Trust(options) => options.name(),
+            Self::Hooks(options) => options.name(),
             Self::Release(_) => "release preview",
             Self::Changelog(_) => "changelog generate",
             Self::Workflow(options) => options.name(),
@@ -189,6 +193,7 @@ async fn execute(
             return workflow::run(options, &directory, &git, cancel).await;
         }
         Command::Trust(options) => return trust::run(options, &directory, &git, cancel).await,
+        Command::Hooks(options) => return hooks::run(options, &directory, &git, cancel).await,
         Command::Release(options) => {
             return release::preview(options, &directory, &git, cancel).await;
         }

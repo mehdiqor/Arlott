@@ -12,7 +12,7 @@ All invocations start with `arlott`. With no arguments open the dashboard only o
 | Review | `pr create/list/status/checkout/review/merge/close/reopen/ready/update` | resolve PR/MR by ID or exact head and base, reject ambiguity |
 | Release | `release preview/start/finish [VERSION] [--project NAME]`, `changelog generate` | preview impacts, cut release, verify and tag |
 | Checkout | `worktree list/add/open/remove/prune` | inspect registered paths, print path for open, confirm cleanup |
-| Hooks | `hooks install/uninstall/status/doctor/repair/list/run/enable/disable` | repository scope unless explicit global flag |
+| Hooks | `hooks install/uninstall/status/doctor/repair`; proposed `hooks list/run/enable/disable` | repository scope unless explicit global flag |
 | Extensions | `plugin list/install/verify/remove`, `trust inspect/status/grant/revoke` | separate installation from permission |
 | Recovery | `operations list/status/inspect/history/resume/abort/recover` | require an ID for changes, preview recovery effects |
 | Shell | `completion bash/pwsh/zsh/fish`, `--help`, `--version` | emit script or text without modifying shell profiles |
@@ -52,6 +52,12 @@ Pass `--trusted POLICY.yaml` from a protected source to enforce its mandatory se
 ## Trust inspection
 
 Use `arlott trust inspect` to preview a content manifest and `trust grant` to save the reviewed digest in the operating system credential store. `trust status` checks the current manifest and `trust revoke` removes its grant. See [trust commands](SECURITY.md#installed-trust-commands) for required manifest inputs.
+
+## Hook management
+
+Use `arlott hooks status` and `arlott hooks doctor` to inspect both repository-local and user-global dispatchers, detected Husky, Lefthook and pre-commit managers, existing hooks and repair findings without changing configuration or files. `hooks doctor` exits 1 when an error finding exists and prints a repair digest and diff. `hooks repair --digest DIGEST` applies only that previewed plan and rejects a stale digest with exit 6.
+
+`arlott hooks install` installs or verifies the owned repository-local dispatcher. Detected third-party managers require explicit `--chain husky`, `--chain lefthook` or `--chain pre-commit` consent. `hooks install --global --consent-global` requires separate consent for global Git configuration, and `hooks uninstall --global` restores the recorded prior value. `hooks uninstall` removes only owned files and configuration while leaving externally changed state intact. Use `--json` for the stable result envelope with hook findings; text mode prints paths, states and repair diffs. Per-worktree installation and hook task execution remain proposed.
 
 ## Release previews
 

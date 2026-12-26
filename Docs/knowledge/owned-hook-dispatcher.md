@@ -1,6 +1,6 @@
 # Own only the hook dispatcher Arlott installed
 
-**Status** · Verified locally on Windows x64 (local foundation) and macOS ARM64 (current suite); T12 partial
+**Status** · Verified locally on Windows x64 (local foundation) and macOS ARM64 (current suite and CLI); T12 partial
 
 **Reviewed** · 2026-12-26
 
@@ -23,7 +23,16 @@ The [hook fixtures](../../crates/git/tests/hooks.rs) isolate global Git configur
 - Explicit consent for global installation, recording and chaining a previous global hooks directory, leaving an unrelated repository on its default hooks, idempotent repeat installation, repair of a changed global wrapper, preservation of an external global configuration change, restoration of the prior global setting and removal.
 - Read-only `inspect_hooks` findings for healthy, missing, modified, non-executable, unexpected, ambiguous, missing-state, stale-version and broken-chain states. `apply_hook_repair` restores missing directories and owned wrapper bytes or modes only while the plan digest is fresh, rejects a stale plan without overwriting the newer edit, and leaves configuration conflicts for manual resolution.
 
-Run `cargo test -p arlott-git --test hooks --all-features --locked`. The implementation is in [the hook adapter](../../crates/git/src/hooks.rs) and exports in [the Git crate](../../crates/git/src/lib.rs).
+The CLI integration fixtures in [apps/cli/tests/hooks.rs](../../apps/cli/tests/hooks.rs) run the packaged executable against disposable repositories with isolated home and global Git configuration. They verify read-only status and doctor output, local install idempotence with real Git hook chaining through a commit, double uninstall restoring the default hook, Husky conflict refusal followed by `--chain husky` consent, doctor findings and digest-bound repair with stale-digest rejection, and refusal and restoration around global installation with prior global hooks path preservation.
+
+Run:
+
+```text
+cargo test -p arlott-git --test hooks --all-features --locked
+cargo test -p arlott --test hooks --all-features --locked
+```
+
+The implementation is in [the hook adapter](../../crates/git/src/hooks.rs), the CLI commands in [apps/cli/src/hooks.rs](../../apps/cli/src/hooks.rs) and exports in [the Git crate](../../crates/git/src/lib.rs).
 
 ## Decision and rationale
 
@@ -39,8 +48,8 @@ A repeat install verifies the state schema, exact local or global setting, effec
 
 Without recorded ownership and live verification, a later user change could be overwritten or an unrelated local hooks path removed. Without effective-path verification, a worktree-scope `core.hooksPath` would silently defeat the local setting. Without atomic writes, repair rollback and plan freshness, a failed install or repair could leave a partial dispatcher or overwrite a newer edit.
 
-This is a local T12 foundation and T12 remains open. There is no CLI or workflow wiring yet. Per-worktree installation is not implemented; an existing worktree-scope override is refused instead. Crash injection between each write and configuration change and Linux runs remain pending. Hook task graphs, normalizing forwarded arguments, pre-push stdin spooling and recursion guards belong to T13. The local foundation passed native Windows x64 fixtures and the current 12-test suite passed macOS ARM64 fixtures.
+This is a local T12 foundation and T12 remains open. The CLI exposes `hooks install/uninstall/status/doctor/repair` for repository-local and user-global scope, requires explicit `--chain` manager consent and `--global --consent-global` for global installation, reports hook findings in the stable JSON envelope and applies repairs only for the previewed digest; workflow and automation wiring is still pending. Per-worktree installation is not implemented; an existing worktree-scope override is refused instead. Crash injection between each write and configuration change and Linux runs remain pending. Hook task graphs, normalizing forwarded arguments, pre-push stdin spooling and recursion guards belong to T13. The local foundation passed native Windows x64 fixtures, the current 12-test adapter suite passed macOS ARM64 fixtures, and the five-test CLI suite passed macOS ARM64 with real Git hook execution.
 
 ## Revisit when
 
-T11 closes, CLI or workflow wiring exposes hook commands, per-worktree installation is implemented, crash-injection or Linux verification is added, or T13 adds task execution and forwarded-event limits. Update the [hooks index](README.md) and the T12 backlog entry with that evidence.
+T11 closes and workflow or automation wiring exposes hook commands beyond the CLI, per-worktree installation is implemented, crash-injection or Linux verification is added, or T13 adds task execution and forwarded-event limits. Update the [hooks index](README.md) and the T12 backlog entry with that evidence.

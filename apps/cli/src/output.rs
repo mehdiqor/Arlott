@@ -3,6 +3,7 @@ use arlott_application::{
     inspection::{BranchReport, InspectionError},
 };
 use arlott_domain::commit::{Finding, Severity};
+use arlott_git::{HookError, HookFinding, HookScope, HookSeverity};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
@@ -198,6 +199,79 @@ impl Diagnostic {
             details: None,
         }
     }
+    pub fn hooks(error: HookError) -> Self {
+        let (exit, key, message) = match error {
+            HookError::Git(error) => {
+                return Self::inspection(InspectionError::Git(error.into()));
+            }
+            HookError::Io(error) => (
+                7,
+                "hooks.io_failed",
+                format!("The hook operation could not read or write files: {error}"),
+            ),
+            HookError::AmbiguousConfig => (
+                6,
+                "hooks.ambiguous_config",
+                "core.hooksPath has multiple values. Resolve them before continuing.".into(),
+            ),
+            HookError::DispatcherExists(_) => (
+                6,
+                "hooks.dispatcher_exists",
+                "An unowned dispatcher path already exists. Inspect it with arlott hooks doctor."
+                    .into(),
+            ),
+            HookError::InvalidState(_) => (
+                6,
+                "hooks.invalid_state",
+                "The hook installation state is invalid. Inspect it with arlott hooks doctor before reinstalling.".into(),
+            ),
+            HookError::OwnershipConflict(reason) => (
+                6,
+                "hooks.ownership_conflict",
+                format!(
+                    "The hook installation changed outside Arlott: {reason}. Inspect it with arlott hooks doctor."
+                ),
+            ),
+            HookError::MissingState => (
+                6,
+                "hooks.missing_state",
+                "core.hooksPath points to the Arlott dispatcher without installation state. Restore the setting manually.".into(),
+            ),
+            HookError::NonUtf8 => (
+                6,
+                "hooks.non_utf8_path",
+                "The hook path is not valid UTF-8. Choose a UTF-8 path.".into(),
+            ),
+            HookError::ExistingManagerConflict(managers) => (
+                4,
+                "hooks.manager_conflict",
+                format!(
+                    "Existing hook managers require explicit chaining consent: {managers}. Pass --chain for each detected manager."
+                ),
+            ),
+            HookError::GlobalConsentRequired => (
+                4,
+                "hooks.global_consent_required",
+                "Global hook installation requires explicit consent. Pass --global --consent-global to confirm.".into(),
+            ),
+            HookError::StaleRepairPlan => (
+                6,
+                "hooks.stale_repair_plan",
+                "The hook repair plan is stale. Run arlott hooks doctor again and use the new digest.".into(),
+            ),
+            HookError::RepairUnavailable(reason) => (
+                6,
+                "hooks.repair_unavailable",
+                format!("The hook installation cannot be repaired automatically: {reason}."),
+            ),
+        };
+        Self {
+            exit,
+            key,
+            message,
+            details: None,
+        }
+    }
     pub fn workflow(error: arlott_domain::workflow::Error) -> Self {
         use arlott_domain::workflow::Error;
         let (key, message) = match error {
@@ -317,6 +391,12 @@ pub(super) enum Report {
         data: Value,
         findings: Vec<Finding>,
     },
+    Hooks {
+        command: &'static str,
+        data: Value,
+        findings: Vec<HookFinding>,
+        fail_on_error: bool,
+    },
     Config {
         command: &'static str,
         data: Value,
@@ -350,6 +430,16 @@ impl Report {
                 if findings
                     .iter()
                     .any(|finding| finding.severity == Severity::Error) =>
+            {
+                1
+            }
+            Self::Hooks {
+                findings,
+                fail_on_error: true,
+                ..
+            } if findings
+                .iter()
+                .any(|finding| finding.severity == HookSeverity::Error) =>
             {
                 1
             }
@@ -425,6 +515,28 @@ impl Report {
                             "ruleId": finding.rule,
                             "severity": finding.severity.as_str(),
                             "suggestion": finding.remedy,
+                        })
+                    })
+                    .collect();
+                (Some(*command), data.clone(), json!(findings), json!([]))
+            }
+            Self::Hooks {
+                command,
+                data,
+                findings,
+                ..
+            } => {
+                let findings: Vec<_> = findings
+                    .iter()
+                    .map(|finding| {
+                        json!({
+                            "ruleId": &finding.code,
+                            "severity": hook_severity_name(finding.severity),
+                            "scope": hook_scope_name(finding.scope),
+                            "actual": finding.path.clone().unwrap_or_else(|| finding.message.clone()),
+                            "suggestion": &finding.message,
+                            "message": &finding.message,
+                            "path": &finding.path,
                         })
                     })
                     .collect();
@@ -548,12 +660,169 @@ impl Report {
             } => {
                 writeln!(writer, "{}", data["changelog"].as_str().unwrap_or_default())
             }
+            Self::Hooks {
+                command,
+                data,
+                findings,
+                ..
+            } => write_hooks_text(writer, command, data, findings),
             Self::Release { data, .. } => writeln!(writer, "{data:#}"),
             Self::Config { data, .. } | Self::Structured { data, .. } => {
                 writeln!(writer, "{data:#}")
             }
             Self::Error { .. } => Ok(()),
         }
+    }
+}
+
+fn hook_scope_name(scope: HookScope) -> &'static str {
+    match scope {
+        HookScope::Local => "local",
+        HookScope::Global => "global",
+    }
+}
+
+fn hook_severity_name(severity: HookSeverity) -> &'static str {
+    match severity {
+        HookSeverity::Info => "info",
+        HookSeverity::Warning => "warning",
+        HookSeverity::Error => "error",
+    }
+}
+
+fn write_hooks_text(
+    writer: &mut impl Write,
+    command: &str,
+    data: &Value,
+    findings: &[HookFinding],
+) -> io::Result<()> {
+    match command {
+        "hooks status" | "hooks doctor" => {
+            for scope in ["local", "global"] {
+                writeln!(
+                    writer,
+                    "{} hooks {}",
+                    if scope == "local" { "Local" } else { "Global" },
+                    data[scope]["state"].as_str().unwrap_or("unknown")
+                )?;
+                if let Some(value) = data[scope]["dispatcherDirectory"].as_str() {
+                    writeln!(writer, "  Dispatcher {value:?}")?;
+                }
+                if let Some(value) = data[scope]["configuredHooksPath"].as_str() {
+                    writeln!(writer, "  Configured hooks path {value:?}")?;
+                }
+                if let Some(value) = data[scope]["effectiveHooksDirectory"].as_str() {
+                    writeln!(writer, "  Effective hooks directory {value:?}")?;
+                }
+                if let Some(value) = data[scope]["chainedHooksDirectory"].as_str() {
+                    writeln!(writer, "  Chained hooks directory {value:?}")?;
+                }
+            }
+            if let Some(managers) = data["managers"].as_array() {
+                let names: Vec<&str> = managers
+                    .iter()
+                    .filter_map(|manager| manager["manager"].as_str())
+                    .collect();
+                if names.is_empty() {
+                    writeln!(writer, "Managers none")?;
+                } else {
+                    writeln!(writer, "Managers {}", names.join(", "))?;
+                }
+            }
+            if let Some(hooks) = data["existingHooks"].as_array()
+                && !hooks.is_empty()
+            {
+                let names: Vec<&str> = hooks.iter().filter_map(Value::as_str).collect();
+                writeln!(writer, "Existing hooks {}", names.join(", "))?;
+            }
+            if findings.is_empty() {
+                writeln!(writer, "Findings none")?;
+            } else {
+                for finding in findings {
+                    writeln!(
+                        writer,
+                        "{} {} {}",
+                        hook_severity_name(finding.severity),
+                        finding.code,
+                        finding.message
+                    )?;
+                    if let Some(path) = &finding.path {
+                        writeln!(writer, "  Path {path}")?;
+                    }
+                }
+            }
+            if let Some(plan) = data["repair"].as_object() {
+                if let Some(digest) = plan.get("digest").and_then(Value::as_str) {
+                    writeln!(writer, "Repair digest {digest}")?;
+                }
+                if let Some(changes) = plan.get("changes").and_then(Value::as_array) {
+                    for change in changes {
+                        writeln!(
+                            writer,
+                            "  {} {} {} ({})",
+                            change["action"].as_str().unwrap_or(""),
+                            change["scope"].as_str().unwrap_or(""),
+                            change["path"].as_str().unwrap_or(""),
+                            change["event"].as_str().unwrap_or("")
+                        )?;
+                        if let Some(diff) = change["diff"].as_str() {
+                            for line in diff.lines() {
+                                writeln!(writer, "    {line}")?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        "hooks install" => {
+            let scope = data["scope"].as_str().unwrap_or("local");
+            let dispatcher = data["installation"]["dispatcherDirectory"]
+                .as_str()
+                .unwrap_or("");
+            if data["changed"].as_bool().unwrap_or(false) {
+                writeln!(
+                    writer,
+                    "Installed {scope} hook dispatcher at {dispatcher:?}"
+                )?;
+            } else {
+                writeln!(
+                    writer,
+                    "Hook dispatcher already installed at {dispatcher:?}"
+                )?;
+            }
+            if let Some(chained) = data["installation"]["chainedHooksDirectory"].as_str() {
+                writeln!(writer, "Chained hooks directory {chained:?}")?;
+            }
+            if let Some(previous) = data["installation"]["previousLocalHooksPath"]
+                .as_str()
+                .or_else(|| data["installation"]["previousGlobalHooksPath"].as_str())
+            {
+                writeln!(writer, "Previous hooks path {previous:?}")?;
+            }
+            Ok(())
+        }
+        "hooks uninstall" => {
+            let scope = data["scope"].as_str().unwrap_or("local");
+            if data["removed"].as_bool().unwrap_or(false) {
+                writeln!(writer, "Removed {scope} hook dispatcher")?;
+            } else {
+                writeln!(writer, "No owned {scope} hook dispatcher was installed")?;
+            }
+            if let Some(restored) = data["restoredHooksPath"].as_str() {
+                writeln!(writer, "Restored hooks path {restored:?}")?;
+            }
+            Ok(())
+        }
+        "hooks repair" => {
+            if data["repaired"].as_bool().unwrap_or(false) {
+                writeln!(writer, "Repaired owned hook dispatcher")?;
+            } else {
+                writeln!(writer, "No hook repair was required")?;
+            }
+            Ok(())
+        }
+        _ => writeln!(writer, "{data:#}"),
     }
 }
 

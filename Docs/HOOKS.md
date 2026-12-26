@@ -10,6 +10,8 @@ Use the [Git hook contracts](https://git-scm.com/docs/githooks) for arguments, s
 4. Forward original arguments and input. For pre-push spool bounded data once and replay it to each consumer. Guard against recursion. Serialize commit message editors. Preserve nonzero blocking exits.
 5. Doctor reports broken paths, changed scripts, stale versions and unavailable tools. Repair shows a diff. On uninstall compare live ownership and restore only the settings Arlott changed. Preserve later external changes and warn.
 
+Use `arlott hooks status`, `hooks doctor`, `hooks repair --digest DIGEST`, `hooks install [--chain MANAGER]` and `hooks uninstall` for repository scope. Pass `--global` to `install` or `uninstall` for user-global configuration; global installation also requires explicit `--consent-global`.
+
 | Event | Default contract |
 |---|---|
 | pre-commit | inspect staged objects and branch, protect partial staging |
