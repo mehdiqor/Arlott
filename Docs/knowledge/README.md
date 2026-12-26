@@ -22,6 +22,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Execution | [Bind consent and reconcile local effects after interruption](execution-approval-reconciliation.md) | Verified locally on Windows; T11 partial | R09, T11, T15 |
 | Worktrees | [Guard worktree creation and cleanup with a registry and path checks](worktree-isolation-registry.md) | Verified locally on Windows; T14 partial | R14, T14, T15 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
+| Hooks | [Own only the hook dispatcher Arlott installed](owned-hook-dispatcher.md) | Verified locally on Windows; T12 partial | R10, T12, T13, L04 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |
 

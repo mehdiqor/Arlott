@@ -3,6 +3,7 @@
 mod graph;
 mod graph_queries;
 mod history;
+mod hooks;
 mod process;
 mod release;
 mod snapshot;
@@ -11,6 +12,7 @@ mod worktree;
 use arlott_application::git::{
     Head, ObjectId, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
 };
+pub use hooks::{HookError, HookFile, HookInstallOutcome, HookInstallation, HookRemovalOutcome};
 pub use process::ProcessError;
 use std::{
     ffi::{OsStr, OsString},

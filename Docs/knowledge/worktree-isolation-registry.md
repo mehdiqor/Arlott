@@ -39,6 +39,8 @@ cargo test -p arlott-storage --test worktree --all-features --locked
 
 Both suites pass locally on Windows x64. Without the snapshot recheck, a branch could be created from a stale revision. Without the dirty/untracked check, `git worktree remove --force` could delete user work, including ignored local files that unforced removal accepts. Without the common-directory and replacement check, removal could delete a directory that was replaced after registration. Without compare-and-swap observations, a delayed process could record stale HEAD evidence.
 
+Snapshot worktree paths keep the spelling Git reports. On Windows, a `TEMP` inherited through an 8.3 short alias can make the fixtures' raw path assertions differ from Git's long path spelling; production cleanup compares canonical paths, so run the fixtures with a canonical `TEMP` when Windows returns short temp paths.
+
 This is a local foundation, so T14 remains partial. The CLI/workflow operation that opens a worktree and records it atomically with approval and shared execution reservations is not wired yet; disk availability checks and a Windows link/junction fixture are also pending. T14 completion waits for T11 closure plus that integration, and T15 remains blocked by T14.
 
 ## Revisit when

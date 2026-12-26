@@ -20,7 +20,7 @@ const allowedRegistryDependencies = new Map([
   ['arlott-storage', new Set(['rusqlite', 'serde_json', 'tempfile', 'thiserror'])],
   ['arlott', new Set(['clap', 'serde_json', 'tempfile', 'tokio'])],
   ['arlott-config', new Set(['jiff', 'jsonschema', 'serde', 'serde_json', 'sha2', 'thiserror', 'yaml-rust2'])],
-  ['arlott-git', new Set(['command-group', 'gix', 'tempfile', 'thiserror', 'tokio', 'tokio-util'])],
+  ['arlott-git', new Set(['command-group', 'gix', 'serde', 'serde_json', 'sha2', 'tempfile', 'thiserror', 'tokio', 'tokio-util'])],
 ]);
 
 const cargo = spawnSync(

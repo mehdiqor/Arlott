@@ -13,3 +13,5 @@ Record the prior value, scope, absence and dispatcher fingerprint at install tim
 ## Verification and revisit
 
 In a disposable repository install twice over a known custom path. Remove once and verify exact restoration. Repeat with an external path change between installation and removal. The newer setting must survive. Revisit when changing [hook chaining](../HOOKS.md), global installation or linked worktree support.
+
+The [local dispatcher foundation](owned-hook-dispatcher.md) records the verified implementation, higher-scope conflict handling and remaining T12/T13 work.
