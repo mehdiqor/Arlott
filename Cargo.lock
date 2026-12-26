@@ -113,6 +113,7 @@ dependencies = [
  "arlott-security",
  "arlott-storage",
  "clap",
+ "dunce",
  "serde_json",
  "tempfile",
  "tokio",
@@ -159,6 +160,7 @@ version = "0.1.0"
 dependencies = [
  "arlott-application",
  "command-group",
+ "dunce",
  "gix",
  "rustix",
  "serde",

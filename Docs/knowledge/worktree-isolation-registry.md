@@ -55,6 +55,8 @@ The macOS fixtures cover the standalone guards and the workflow receipt path. Th
 
 Snapshot worktree paths keep the spelling Git reports. On Windows, a temporary directory inherited through an 8.3 short alias can differ from Git's long path spelling. On macOS, temporary paths under `/var` resolve to `/private/var`. Cleanup compares canonical paths.
 
+On native Windows, Git for Windows rejected verbatim paths in the [preceding CI run](https://github.com/mehdiqor/Arlott/actions/runs/51978641031/job/160709743803). The adapter uses `dunce` to simplify compatible worktree arguments and Git's working directory while retaining the original path for native filesystem checks. The Windows junction fixture also opens and removes a valid checkout via Rust's verbatim path spelling. The workspace test command reports all suites so failures in a separate module do not hide worktree evidence. [D06](../ROADMAP.md#discoveries-and-scope-changes) tracks the hook follow-up.
+
 ## Revisit when
 
 T15 extends workflow execution to commit, sync, finish and conflict recovery. Reuse the common-directory OS lock for shared worktree mutations, use the same scoped reservation keys for refs and paths, and keep approval and recovery checks tied to each effect. Provider identity and remote recovery remain covered by T10 and T11.

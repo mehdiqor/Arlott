@@ -122,7 +122,7 @@ where
     let mut command = Command::new(executable);
     command
         .args(args)
-        .current_dir(directory)
+        .current_dir(dunce::simplified(directory))
         .stdin(if pipe_input {
             Stdio::piped()
         } else {

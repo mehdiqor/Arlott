@@ -16,7 +16,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("temporary root");
-        let base = fs::canonicalize(temp.path()).expect("canonical temporary root");
+        let base = dunce::canonicalize(temp.path()).expect("canonical temporary root");
         let repository = base.join("main checkout");
         fs::create_dir(&repository).expect("repository directory");
         let fixture = Self {

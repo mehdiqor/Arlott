@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 arlott-application.workspace = true
 command-group.workspace = true
+dunce.workspace = true
 gix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

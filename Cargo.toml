@@ -17,6 +17,7 @@ arlott-git = { path = "crates/git", version = "0.1.0" }
 arlott-manifests = { path = "crates/manifests", version = "0.1.0" }
 arlott-security = { path = "crates/security", version = "0.1.0" }
 arlott-storage = { path = "crates/storage", version = "0.1.0" }
+dunce = "1.0"
 keyring = { version = "3.6.3", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 secrecy = "0.10.3"

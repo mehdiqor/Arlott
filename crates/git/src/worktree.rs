@@ -466,7 +466,7 @@ impl Git {
             OsString::from("core.fsmonitor=false"),
             OsString::from("worktree"),
             OsString::from("remove"),
-            registered.as_os_str().to_owned(),
+            dunce::simplified(&registered).as_os_str().to_owned(),
         ];
         let args: Vec<&OsStr> = owned.iter().map(OsString::as_os_str).collect();
         self.checked_os(cwd, &args, cancel).await?;
@@ -564,7 +564,7 @@ impl Git {
                 OsStr::new("worktree"),
                 OsStr::new("unlock"),
                 OsStr::new("--"),
-                path.as_os_str(),
+                dunce::simplified(path).as_os_str(),
             ];
             self.checked_os(expected.location.command_directory(), &args, cancel)
                 .await?;
@@ -599,7 +599,7 @@ impl Git {
         owned.extend([
             OsString::from("-b"),
             OsString::from(branch),
-            destination.as_os_str().to_owned(),
+            dunce::simplified(destination).as_os_str().to_owned(),
             OsString::from(commit),
         ]);
         let args: Vec<&OsStr> = owned.iter().map(OsString::as_os_str).collect();

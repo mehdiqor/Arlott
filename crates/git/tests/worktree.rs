@@ -18,7 +18,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("temporary checkout");
-        let base = fs::canonicalize(temp.path()).expect("canonical temporary directory");
+        let base = dunce::canonicalize(temp.path()).expect("canonical temporary directory");
         let repository = base.join("main checkout");
         fs::create_dir(&repository).expect("main directory");
         let fixture = Self {
@@ -473,6 +473,25 @@ async fn rejects_windows_junctions_as_the_managed_root_or_a_destination_componen
             .expect("unchanged after junction rejection"),
         snapshot
     );
+    // A caller can still supply standard Rust's verbatim spelling. Git only
+    // receives a compatible spelling; the space probe uses the original path.
+    let verbatim_root = fs::canonicalize(&root).expect("verbatim managed root");
+    let verbatim_checkout = verbatim_root.join("safe").join("checkout");
+    let opened = git
+        .open_worktree(
+            &snapshot,
+            &verbatim_root,
+            &verbatim_checkout,
+            "feature/safe",
+            &cancel,
+        )
+        .await
+        .expect("open with a verbatim Windows path");
+    assert!(verbatim_checkout.is_dir());
+    git.remove_worktree(&opened.snapshot, &verbatim_checkout, &opened.head, &cancel)
+        .await
+        .expect("remove checkout via verbatim path");
+    assert!(!verbatim_checkout.exists());
 }
 
 #[tokio::test]
