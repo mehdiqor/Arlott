@@ -1,23 +1,28 @@
-//! Owned local Git hook dispatchers with ownership-checked restoration.
+//! Owned Git hook dispatchers with ownership-checked restoration.
 //!
-//! This is the T12 local foundation: it chains existing hooks and restores a
-//! repository-local `core.hooksPath` only while the installed files and
-//! configuration still match the recorded ownership state.
+//! This is the T12 local foundation: it chains existing hooks, detects other
+//! hook managers, installs repository- or global-scope dispatchers only with
+//! the required consent and reports or repairs owned installations without
+//! guessing about external changes.
 
 use crate::{CancellationToken, Git, GitError};
 use arlott_application::git::RepositorySnapshot;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    env,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const DISPATCHER_VERSION: u32 = 1;
 const STATE_LIMIT: u64 = 64 * 1024;
+const MANAGER_SCAN_LIMIT: u64 = 64 * 1024;
 const STATE_FILE_NAME: &str = "hook-installation.json";
 const DEFAULT_HOOK_EVENTS: &[&str] = &[
     "commit-msg",
@@ -31,6 +36,17 @@ const DEFAULT_HOOK_EVENTS: &[&str] = &[
     "pre-rebase",
     "prepare-commit-msg",
 ];
+const LEFTHOOK_CONFIG_FILES: &[&str] = &[
+    ".lefthook-local.yml",
+    ".lefthook-local.yaml",
+    ".lefthook.yaml",
+    ".lefthook.yml",
+    "lefthook-local.yaml",
+    "lefthook-local.yml",
+    "lefthook.yaml",
+    "lefthook.yml",
+];
+const PRE_COMMIT_CONFIG_FILES: &[&str] = &[".pre-commit-config.yaml", ".pre-commit-config.yml"];
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HookFile {
@@ -48,9 +64,24 @@ pub struct HookInstallation {
     pub files: Vec<HookFile>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GlobalHookInstallation {
+    pub version: u32,
+    pub configured_hooks_path: String,
+    pub previous_global_hooks_path: Option<String>,
+    pub dispatcher_directory: String,
+    pub files: Vec<HookFile>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HookInstallOutcome {
     pub installation: HookInstallation,
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GlobalHookInstallOutcome {
+    pub installation: GlobalHookInstallation,
     pub changed: bool,
 }
 
@@ -60,13 +91,165 @@ pub struct HookRemovalOutcome {
     pub restored_local_hooks_path: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GlobalHookRemovalOutcome {
+    pub removed: bool,
+    pub restored_global_hooks_path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookManager {
+    Husky,
+    Lefthook,
+    PreCommit,
+}
+
+impl HookManager {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Husky => "husky",
+            Self::Lefthook => "lefthook",
+            Self::PreCommit => "pre-commit",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "husky" => Some(Self::Husky),
+            "lefthook" => Some(Self::Lefthook),
+            "pre-commit" | "precommit" => Some(Self::PreCommit),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DetectedHookManager {
+    pub manager: HookManager,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HookInstallOptions {
+    pub chain_managers: BTreeSet<HookManager>,
+}
+
+impl HookInstallOptions {
+    pub fn chain(managers: impl IntoIterator<Item = HookManager>) -> Self {
+        Self {
+            chain_managers: managers.into_iter().collect(),
+        }
+    }
+}
+
+/// Proof that the caller obtained explicit user consent for global scope.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GlobalHookConsent {
+    confirmed: bool,
+}
+
+impl GlobalHookConsent {
+    pub const fn explicit_user_consent() -> Self {
+        Self { confirmed: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookScope {
+    Local,
+    Global,
+}
+
+impl HookScope {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Global => "global",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookState {
+    NotInstalled,
+    Installed,
+    OwnershipConflict,
+    MissingState,
+    InvalidState,
+    AmbiguousConfig,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HookFinding {
+    pub scope: HookScope,
+    pub code: String,
+    pub severity: HookSeverity,
+    pub message: String,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HookScopeStatus {
+    pub scope: HookScope,
+    pub state: HookState,
+    pub configured_hooks_path: Option<String>,
+    pub effective_hooks_directory: Option<String>,
+    pub chained_hooks_directory: Option<String>,
+    pub dispatcher_directory: String,
+    pub managed_files: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HookRepairChange {
+    pub scope: HookScope,
+    pub action: String,
+    pub path: String,
+    pub event: String,
+    pub diff: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HookRepairPlan {
+    pub digest: String,
+    pub changes: Vec<HookRepairChange>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HookStatus {
+    pub local: HookScopeStatus,
+    pub global: HookScopeStatus,
+    pub managers: Vec<DetectedHookManager>,
+    pub existing_hooks: Vec<String>,
+    pub findings: Vec<HookFinding>,
+    pub repair: Option<HookRepairPlan>,
+}
+
+impl HookStatus {
+    pub fn has_errors(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.severity == HookSeverity::Error)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HookError {
     #[error(transparent)]
     Git(#[from] GitError),
     #[error("hook installation I/O failed: {0}")]
     Io(#[from] io::Error),
-    #[error("core.hooksPath has multiple local values; refusing to guess which one to restore")]
+    #[error("core.hooksPath has multiple values; refusing to guess which one to restore")]
     AmbiguousConfig,
     #[error("an unowned dispatcher path already exists at {0}")]
     DispatcherExists(PathBuf),
@@ -78,6 +261,14 @@ pub enum HookError {
     MissingState,
     #[error("the hook path is not valid UTF-8")]
     NonUtf8,
+    #[error("existing hook managers require explicit chaining consent: {0}")]
+    ExistingManagerConflict(String),
+    #[error("global hook installation requires explicit consent")]
+    GlobalConsentRequired,
+    #[error("the hook repair plan is stale; inspect the current state again")]
+    StaleRepairPlan,
+    #[error("the hook installation cannot be repaired automatically: {0}")]
+    RepairUnavailable(String),
 }
 
 struct ManagedLayout {
@@ -86,15 +277,45 @@ struct ManagedLayout {
     state: PathBuf,
 }
 
+struct DispatcherObservation {
+    missing: Vec<String>,
+    modified: Vec<(String, Vec<u8>)>,
+    unexpected: Vec<String>,
+}
+
+struct LocalInspection {
+    status: HookScopeStatus,
+    findings: Vec<HookFinding>,
+    existing_hooks: Vec<String>,
+    repairs: Vec<HookRepairChange>,
+}
+
+struct GlobalInspection {
+    status: HookScopeStatus,
+    findings: Vec<HookFinding>,
+    repairs: Vec<HookRepairChange>,
+}
+
 impl Git {
     /// Install or verify an owned repository-local hook dispatcher.
     ///
-    /// The dispatcher chains the previously effective hooks directory. A
-    /// repeated install is a no-op only while every recorded file and the
+    /// Detected third-party hook managers require explicit chaining consent.
+    /// A repeated install is a no-op only while every recorded file and the
     /// local configuration match.
     pub async fn install_hooks(
         &self,
         expected: &RepositorySnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<HookInstallOutcome, HookError> {
+        self.install_hooks_with_options(expected, &HookInstallOptions::default(), cancel)
+            .await
+    }
+
+    /// Install or verify an owned repository-local hook dispatcher with options.
+    pub async fn install_hooks_with_options(
+        &self,
+        expected: &RepositorySnapshot,
+        options: &HookInstallOptions,
         cancel: &CancellationToken,
     ) -> Result<HookInstallOutcome, HookError> {
         let cwd = expected.location.command_directory();
@@ -133,6 +354,16 @@ impl Git {
             return Err(HookError::OwnershipConflict(
                 "the existing hooks path already points at the Arlott dispatcher directory".into(),
             ));
+        }
+        let detected = detect_hook_managers(expected, &previous_effective)?;
+        let unconsented: Vec<&str> = detected
+            .iter()
+            .map(|manager| manager.manager)
+            .filter(|manager| !options.chain_managers.contains(manager))
+            .map(HookManager::name)
+            .collect();
+        if !unconsented.is_empty() {
+            return Err(HookError::ExistingManagerConflict(unconsented.join(", ")));
         }
 
         let mut events = DEFAULT_HOOK_EVENTS
@@ -295,6 +526,332 @@ impl Git {
         })
     }
 
+    /// Install or verify an owned user-global hook dispatcher.
+    ///
+    /// Global installation requires explicit consent and forwards each
+    /// repository to its previous global hooks directory or default hooks.
+    pub async fn install_global_hooks(
+        &self,
+        cwd: &Path,
+        consent: GlobalHookConsent,
+        cancel: &CancellationToken,
+    ) -> Result<GlobalHookInstallOutcome, HookError> {
+        if !consent.confirmed {
+            return Err(HookError::GlobalConsentRequired);
+        }
+        let layout = global_layout()?;
+        if let Some(installation) = read_global_installation(&layout.state)? {
+            validate_global_installation(&installation, &layout)?;
+            self.verify_global_installed(cwd, cancel, &layout, &installation)
+                .await?;
+            return Ok(GlobalHookInstallOutcome {
+                installation,
+                changed: false,
+            });
+        }
+        match check_not_symlink(
+            &layout.hooks,
+            "global dispatcher directory is a symbolic link",
+        )? {
+            Some(metadata) if metadata.is_dir() => {
+                return Err(HookError::DispatcherExists(layout.hooks));
+            }
+            Some(_) => {
+                return Err(HookError::InvalidState(
+                    "global dispatcher directory path is not a directory".into(),
+                ));
+            }
+            None => {}
+        }
+        let previous_values = self.global_config_values(cwd, cancel).await?;
+        if previous_values.len() > 1 {
+            return Err(HookError::AmbiguousConfig);
+        }
+        let previous_global = previous_values.first().cloned();
+        if previous_global
+            .as_deref()
+            .is_some_and(|value| paths_equivalent(Path::new(value), &layout.hooks))
+        {
+            return Err(HookError::OwnershipConflict(
+                "global core.hooksPath already points at the Arlott dispatcher directory".into(),
+            ));
+        }
+        let configured_hooks_path = path_to_string(&layout.hooks)?;
+        let mut files = Vec::new();
+        let mut writes = Vec::new();
+        for event in DEFAULT_HOOK_EVENTS {
+            let content = global_wrapper_script(previous_global.as_deref(), event);
+            files.push(HookFile {
+                event: (*event).to_owned(),
+                sha256: digest_hex(&content),
+            });
+            writes.push(((*event).to_owned(), content));
+        }
+        let installation = GlobalHookInstallation {
+            version: DISPATCHER_VERSION,
+            configured_hooks_path: configured_hooks_path.clone(),
+            previous_global_hooks_path: previous_global.clone(),
+            dispatcher_directory: configured_hooks_path.clone(),
+            files,
+        };
+        validate_global_installation(&installation, &layout)?;
+        let mut state_bytes = serde_json::to_vec_pretty(&installation).map_err(|_| {
+            HookError::InvalidState("could not encode global hook installation state".into())
+        })?;
+        state_bytes.push(b'\n');
+
+        let current_values = self.global_config_values(cwd, cancel).await?;
+        if current_values != previous_values {
+            return Err(HookError::OwnershipConflict(
+                "global core.hooksPath changed while preparing the installation".into(),
+            ));
+        }
+
+        let mut created_dirs = Vec::new();
+        if let Err(error) = ensure_directory(&layout.base, &mut created_dirs) {
+            cleanup_created_dirs(&created_dirs);
+            return Err(error);
+        }
+        if let Err(error) = fs::create_dir(&layout.hooks) {
+            cleanup_created_dirs(&created_dirs);
+            return Err(error.into());
+        }
+        created_dirs.push(layout.hooks.clone());
+
+        let mut written = Vec::new();
+        for (event, content) in &writes {
+            let path = layout.hooks.join(event);
+            if let Err(error) = atomic_write(&path, content, 0o755) {
+                cleanup_install_files(&written, &layout.state, &created_dirs);
+                return Err(error);
+            }
+            written.push(path);
+        }
+        if let Err(error) = atomic_write(&layout.state, &state_bytes, 0o600) {
+            cleanup_install_files(&written, &layout.state, &created_dirs);
+            return Err(error);
+        }
+        if let Err(error) = self
+            .set_global_hooks_path(cwd, &configured_hooks_path, cancel)
+            .await
+        {
+            cleanup_install_files(&written, &layout.state, &created_dirs);
+            return Err(error);
+        }
+        if let Err(error) = self
+            .verify_global_installed(cwd, cancel, &layout, &installation)
+            .await
+        {
+            self.rollback_global_config(cwd, cancel, previous_global.as_deref())
+                .await;
+            cleanup_install_files(&written, &layout.state, &created_dirs);
+            return Err(error);
+        }
+        Ok(GlobalHookInstallOutcome {
+            installation,
+            changed: true,
+        })
+    }
+
+    /// Remove an owned user-global dispatcher and restore global configuration.
+    pub async fn uninstall_global_hooks(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<GlobalHookRemovalOutcome, HookError> {
+        let layout = global_layout()?;
+        let Some(installation) = read_global_installation(&layout.state)? else {
+            let configured = path_to_string(&layout.hooks)?;
+            let values = self.global_config_values(cwd, cancel).await?;
+            if values.iter().any(|value| value == &configured) {
+                return Err(HookError::MissingState);
+            }
+            return Ok(GlobalHookRemovalOutcome {
+                removed: false,
+                restored_global_hooks_path: None,
+            });
+        };
+        validate_global_installation(&installation, &layout)?;
+        self.verify_global_installed(cwd, cancel, &layout, &installation)
+            .await?;
+
+        let events: Vec<String> = installation
+            .files
+            .iter()
+            .map(|file| file.event.clone())
+            .collect();
+        let mut removed = Vec::new();
+        for event in &events {
+            if let Err(error) = fs::remove_file(layout.hooks.join(event)) {
+                let _ = restore_global_dispatcher(&layout, &installation, &removed);
+                return Err(error.into());
+            }
+            removed.push(event.clone());
+        }
+        if let Err(error) = fs::remove_dir(&layout.hooks) {
+            let _ = restore_global_dispatcher(&layout, &installation, &removed);
+            return Err(error.into());
+        }
+        let restored = match &installation.previous_global_hooks_path {
+            Some(value) => self.set_global_hooks_path(cwd, value, cancel).await,
+            None => self.unset_global_hooks_path(cwd, cancel).await,
+        };
+        if let Err(error) = restored {
+            let _ = restore_global_dispatcher(&layout, &installation, &removed);
+            return Err(error);
+        }
+        if let Err(error) = fs::remove_file(&layout.state) {
+            let _ = self
+                .set_global_hooks_path(cwd, &installation.configured_hooks_path, cancel)
+                .await;
+            let _ = restore_global_dispatcher(&layout, &installation, &removed);
+            return Err(error.into());
+        }
+        let _ = fs::remove_dir(&layout.base);
+        Ok(GlobalHookRemovalOutcome {
+            removed: true,
+            restored_global_hooks_path: installation.previous_global_hooks_path,
+        })
+    }
+
+    /// Inspect hook ownership, detected managers, existing hooks and repairs.
+    ///
+    /// This operation is read-only and never changes configuration or files.
+    pub async fn inspect_hooks(
+        &self,
+        expected: &RepositorySnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<HookStatus, HookError> {
+        let cwd = expected.location.command_directory();
+        if self.inspect(cwd, cancel).await? != *expected {
+            return Err(GitError::Changed.into());
+        }
+        let global = self.inspect_global(cwd, cancel).await?;
+        let global_dispatcher = (!global.status.dispatcher_directory.is_empty())
+            .then(|| PathBuf::from(&global.status.dispatcher_directory));
+        let local = self
+            .inspect_local(expected, cancel, global_dispatcher.as_deref())
+            .await?;
+        let managers = detect_hook_managers(
+            expected,
+            &self.effective_hooks_directory(cwd, cancel).await?,
+        )?;
+        let mut findings = global.findings;
+        findings.extend(local.findings);
+        for manager in &managers {
+            findings.push(HookFinding {
+                scope: HookScope::Local,
+                code: "hook.manager_detected".into(),
+                severity: HookSeverity::Warning,
+                message: format!(
+                    "existing {} hook manager detected; chaining requires explicit consent",
+                    manager.manager.name()
+                ),
+                path: manager.evidence.first().cloned(),
+            });
+        }
+        let mut repairs = local.repairs;
+        repairs.extend(global.repairs);
+        let repair = repair_plan(repairs);
+        Ok(HookStatus {
+            local: local.status,
+            global: global.status,
+            managers,
+            existing_hooks: local.existing_hooks,
+            findings,
+            repair,
+        })
+    }
+
+    /// Apply a previously previewed repair plan after verifying it is current.
+    pub async fn apply_hook_repair(
+        &self,
+        expected: &RepositorySnapshot,
+        plan: &HookRepairPlan,
+        cancel: &CancellationToken,
+    ) -> Result<HookStatus, HookError> {
+        let status = self.inspect_hooks(expected, cancel).await?;
+        let Some(current) = &status.repair else {
+            if status.has_errors() {
+                return Err(HookError::RepairUnavailable(
+                    "resolve the reported ownership or configuration conflict manually".into(),
+                ));
+            }
+            return Ok(status);
+        };
+        if current.digest != plan.digest {
+            return Err(HookError::StaleRepairPlan);
+        }
+        let local_layout = managed_layout(&expected.location.common_dir)?;
+        let global_layout = global_layout()?;
+        let local_installation = read_installation(&local_layout.state)?;
+        let global_installation = read_global_installation(&global_layout.state)?;
+        let mut applied = Vec::new();
+        let mut created_dirs = Vec::new();
+        let result = (|| {
+            for change in &current.changes {
+                let content = match change.scope {
+                    HookScope::Local => {
+                        let installation = local_installation
+                            .as_ref()
+                            .ok_or(HookError::StaleRepairPlan)?;
+                        wrapper_script(&installation.chained_hooks_directory, &change.event)
+                    }
+                    HookScope::Global => {
+                        let installation = global_installation
+                            .as_ref()
+                            .ok_or(HookError::StaleRepairPlan)?;
+                        global_wrapper_script(
+                            installation.previous_global_hooks_path.as_deref(),
+                            &change.event,
+                        )
+                    }
+                };
+                if change.action != "restore" || !valid_hook_name(&change.event) {
+                    return Err(HookError::StaleRepairPlan);
+                }
+                let layout = match change.scope {
+                    HookScope::Local => &local_layout,
+                    HookScope::Global => &global_layout,
+                };
+                ensure_repair_directory(layout, &mut created_dirs)?;
+                let path = layout.hooks.join(&change.event);
+                if path_to_string(&path)? != change.path {
+                    return Err(HookError::StaleRepairPlan);
+                }
+                let previous = match fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(HookError::OwnershipConflict(
+                            "a managed hook dispatcher path was replaced by a symbolic link".into(),
+                        ));
+                    }
+                    Ok(metadata) if metadata.is_file() => Some(fs::read(&path)?),
+                    Ok(_) => {
+                        return Err(HookError::OwnershipConflict(
+                            "a managed hook dispatcher path is no longer a file".into(),
+                        ));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.into()),
+                };
+                atomic_write(&path, &content, 0o755)?;
+                applied.push((path, previous));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            rollback_applied(&applied, &created_dirs);
+            return Err(error);
+        }
+        match self.inspect_hooks(expected, cancel).await {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                rollback_applied(&applied, &created_dirs);
+                Err(error)
+            }
+        }
+    }
+
     async fn verify_installed(
         &self,
         cwd: &Path,
@@ -314,7 +871,521 @@ impl Git {
                 "a higher-scope core.hooksPath overrides the Arlott dispatcher".into(),
             ));
         }
-        verify_dispatcher_files(layout, installation)
+        verify_dispatcher_files(layout, &installation.files)
+    }
+
+    async fn verify_global_installed(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        layout: &ManagedLayout,
+        installation: &GlobalHookInstallation,
+    ) -> Result<(), HookError> {
+        let global = self.global_config_values(cwd, cancel).await?;
+        if global.as_slice() != [installation.configured_hooks_path.as_str()] {
+            return Err(HookError::OwnershipConflict(
+                "global core.hooksPath was changed outside Arlott".into(),
+            ));
+        }
+        verify_dispatcher_files(layout, &installation.files)
+    }
+
+    async fn inspect_local(
+        &self,
+        expected: &RepositorySnapshot,
+        cancel: &CancellationToken,
+        global_dispatcher: Option<&Path>,
+    ) -> Result<LocalInspection, HookError> {
+        let cwd = expected.location.command_directory();
+        let dispatcher_path = expected.location.common_dir.join("arlott").join("hooks");
+        let dispatcher_string = path_to_string(&dispatcher_path)?;
+        let mut status = HookScopeStatus {
+            scope: HookScope::Local,
+            state: HookState::NotInstalled,
+            configured_hooks_path: None,
+            effective_hooks_directory: None,
+            chained_hooks_directory: None,
+            dispatcher_directory: dispatcher_string.clone(),
+            managed_files: Vec::new(),
+        };
+        let mut findings = Vec::new();
+        let mut repairs = Vec::new();
+        let layout = match managed_layout(&expected.location.common_dir) {
+            Ok(layout) => layout,
+            Err(HookError::InvalidState(message)) => {
+                status.state = HookState::InvalidState;
+                findings.push(finding(
+                    HookScope::Local,
+                    "hook.invalid_state",
+                    HookSeverity::Error,
+                    message,
+                    Some(dispatcher_string),
+                ));
+                return Ok(LocalInspection {
+                    status,
+                    findings,
+                    existing_hooks: Vec::new(),
+                    repairs,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let local_values = self.local_config_values(cwd, cancel).await?;
+        let effective = self.effective_hooks_directory(cwd, cancel).await?;
+        let effective_string = path_to_string(&effective)?;
+        status.effective_hooks_directory = Some(effective_string.clone());
+        let existing_hooks = if global_dispatcher
+            .is_some_and(|dispatcher| paths_equivalent(&effective, dispatcher))
+        {
+            let mut hooks = existing_hook_events(&expected.location.common_dir.join("hooks"))?;
+            hooks.sort();
+            hooks.dedup();
+            hooks
+        } else {
+            let mut hooks = existing_hook_events(&effective)?;
+            hooks.sort();
+            hooks.dedup();
+            hooks
+        };
+        if local_values.len() > 1 {
+            status.state = HookState::AmbiguousConfig;
+            findings.push(finding(
+                HookScope::Local,
+                "hook.ambiguous_config",
+                HookSeverity::Error,
+                "core.hooksPath has multiple local values; refusing to guess which one to restore",
+                None,
+            ));
+            return Ok(LocalInspection {
+                status,
+                findings,
+                existing_hooks,
+                repairs,
+            });
+        }
+        status.configured_hooks_path = local_values.first().cloned();
+        let installation = read_installation(&layout.state)?;
+        match installation {
+            None => {
+                let points_at_dispatcher = local_values.iter().any(|value| {
+                    value == &dispatcher_string || paths_equivalent(Path::new(value), &layout.hooks)
+                });
+                if points_at_dispatcher {
+                    status.state = HookState::MissingState;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.missing_state",
+                        HookSeverity::Error,
+                        "core.hooksPath points to the Arlott dispatcher without installation state",
+                        Some(dispatcher_string),
+                    ));
+                } else if check_not_symlink(
+                    &layout.hooks,
+                    "dispatcher directory is a symbolic link",
+                )?
+                .is_some()
+                {
+                    status.state = HookState::OwnershipConflict;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.dispatcher_exists",
+                        HookSeverity::Error,
+                        "an unowned dispatcher path already exists",
+                        Some(dispatcher_string),
+                    ));
+                } else {
+                    status.state = HookState::NotInstalled;
+                    if status.configured_hooks_path.is_some() && !effective.is_dir() {
+                        findings.push(finding(
+                            HookScope::Local,
+                            "hook.chained_directory_missing",
+                            HookSeverity::Error,
+                            "the configured hooks directory does not exist",
+                            Some(effective_string),
+                        ));
+                    }
+                }
+            }
+            Some(installation) => {
+                status.chained_hooks_directory = Some(installation.chained_hooks_directory.clone());
+                status.managed_files = installation
+                    .files
+                    .iter()
+                    .map(|file| file.event.clone())
+                    .collect();
+                if installation.version != DISPATCHER_VERSION {
+                    status.state = HookState::InvalidState;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.stale_version",
+                        HookSeverity::Error,
+                        format!(
+                            "installation state version {} is not supported; reinstall the dispatcher",
+                            installation.version
+                        ),
+                        None,
+                    ));
+                    return Ok(LocalInspection {
+                        status,
+                        findings,
+                        existing_hooks,
+                        repairs,
+                    });
+                }
+                if let Err(error) = validate_installation(&installation, &layout) {
+                    status.state = HookState::InvalidState;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.invalid_state",
+                        HookSeverity::Error,
+                        error.to_string(),
+                        None,
+                    ));
+                    return Ok(LocalInspection {
+                        status,
+                        findings,
+                        existing_hooks,
+                        repairs,
+                    });
+                }
+                status.state = HookState::Installed;
+                let mut config_conflict = false;
+                if local_values.as_slice() != [installation.configured_hooks_path.as_str()] {
+                    status.state = HookState::OwnershipConflict;
+                    config_conflict = true;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.config_changed",
+                        HookSeverity::Error,
+                        "core.hooksPath was changed outside Arlott",
+                        Some(installation.configured_hooks_path.clone()),
+                    ));
+                }
+                if !paths_equivalent(&effective, &layout.hooks) {
+                    status.state = HookState::OwnershipConflict;
+                    config_conflict = true;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.higher_scope_override",
+                        HookSeverity::Error,
+                        "a higher-scope core.hooksPath overrides the Arlott dispatcher",
+                        Some(effective_string.clone()),
+                    ));
+                }
+                let observation = observe_dispatcher_files(&layout, &installation.files)?;
+                let mut files_changed = false;
+                for event in &observation.missing {
+                    files_changed = true;
+                    let path = layout.hooks.join(event);
+                    let path_string = path_to_string(&path)?;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.dispatcher_missing",
+                        HookSeverity::Error,
+                        "a managed hook dispatcher file is missing",
+                        Some(path_string.clone()),
+                    ));
+                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    repairs.push(HookRepairChange {
+                        scope: HookScope::Local,
+                        action: "restore".into(),
+                        path: path_string.clone(),
+                        event: event.clone(),
+                        diff: script_diff(&path_string, None, &content),
+                    });
+                }
+                for (event, observed) in &observation.modified {
+                    files_changed = true;
+                    let path = layout.hooks.join(event);
+                    let path_string = path_to_string(&path)?;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.dispatcher_modified",
+                        HookSeverity::Error,
+                        "a managed hook dispatcher file was modified",
+                        Some(path_string.clone()),
+                    ));
+                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    repairs.push(HookRepairChange {
+                        scope: HookScope::Local,
+                        action: "restore".into(),
+                        path: path_string.clone(),
+                        event: event.clone(),
+                        diff: script_diff(&path_string, Some(observed), &content),
+                    });
+                }
+                for entry in &observation.unexpected {
+                    files_changed = true;
+                    status.state = HookState::OwnershipConflict;
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.dispatcher_unexpected",
+                        HookSeverity::Error,
+                        "the dispatcher directory contains an unexpected entry",
+                        Some(entry.clone()),
+                    ));
+                }
+                if files_changed && status.state == HookState::Installed {
+                    status.state = HookState::OwnershipConflict;
+                }
+                if config_conflict || !observation.unexpected.is_empty() {
+                    repairs.clear();
+                }
+                let chained = Path::new(&installation.chained_hooks_directory);
+                if !chained.is_dir() {
+                    findings.push(finding(
+                        HookScope::Local,
+                        "hook.chained_directory_missing",
+                        HookSeverity::Error,
+                        "the chained hooks directory does not exist",
+                        Some(installation.chained_hooks_directory.clone()),
+                    ));
+                }
+            }
+        }
+        Ok(LocalInspection {
+            status,
+            findings,
+            existing_hooks,
+            repairs,
+        })
+    }
+
+    async fn inspect_global(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<GlobalInspection, HookError> {
+        let base = match global_arlott_base() {
+            Ok(base) => base,
+            Err(HookError::InvalidState(message)) => {
+                let findings = vec![finding(
+                    HookScope::Global,
+                    "hook.invalid_state",
+                    HookSeverity::Error,
+                    message,
+                    None,
+                )];
+                return Ok(GlobalInspection {
+                    status: HookScopeStatus {
+                        scope: HookScope::Global,
+                        state: HookState::InvalidState,
+                        configured_hooks_path: None,
+                        effective_hooks_directory: None,
+                        chained_hooks_directory: None,
+                        dispatcher_directory: String::new(),
+                        managed_files: Vec::new(),
+                    },
+                    findings,
+                    repairs: Vec::new(),
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let dispatcher_path = base.join("hooks");
+        let dispatcher_string = path_to_string(&dispatcher_path)?;
+        let mut status = HookScopeStatus {
+            scope: HookScope::Global,
+            state: HookState::NotInstalled,
+            configured_hooks_path: None,
+            effective_hooks_directory: None,
+            chained_hooks_directory: None,
+            dispatcher_directory: dispatcher_string.clone(),
+            managed_files: Vec::new(),
+        };
+        let mut findings = Vec::new();
+        let mut repairs = Vec::new();
+        let layout = match managed_layout_from_base(base) {
+            Ok(layout) => layout,
+            Err(HookError::InvalidState(message)) => {
+                status.state = HookState::InvalidState;
+                findings.push(finding(
+                    HookScope::Global,
+                    "hook.invalid_state",
+                    HookSeverity::Error,
+                    message,
+                    Some(dispatcher_string),
+                ));
+                return Ok(GlobalInspection {
+                    status,
+                    findings,
+                    repairs,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let values = self.global_config_values(cwd, cancel).await?;
+        if values.len() > 1 {
+            status.state = HookState::AmbiguousConfig;
+            findings.push(finding(
+                HookScope::Global,
+                "hook.ambiguous_config",
+                HookSeverity::Error,
+                "core.hooksPath has multiple global values; refusing to guess which one to restore",
+                None,
+            ));
+            return Ok(GlobalInspection {
+                status,
+                findings,
+                repairs,
+            });
+        }
+        status.configured_hooks_path = values.first().cloned();
+        match read_global_installation(&layout.state)? {
+            None => {
+                let points_at_dispatcher = values.iter().any(|value| {
+                    value == &dispatcher_string || paths_equivalent(Path::new(value), &layout.hooks)
+                });
+                if points_at_dispatcher {
+                    status.state = HookState::MissingState;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.missing_state",
+                        HookSeverity::Error,
+                        "global core.hooksPath points to the Arlott dispatcher without installation state",
+                        Some(dispatcher_string),
+                    ));
+                } else if check_not_symlink(
+                    &layout.hooks,
+                    "global dispatcher directory is a symbolic link",
+                )?
+                .is_some()
+                {
+                    status.state = HookState::OwnershipConflict;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.dispatcher_exists",
+                        HookSeverity::Error,
+                        "an unowned global dispatcher path already exists",
+                        Some(dispatcher_string),
+                    ));
+                }
+            }
+            Some(installation) => {
+                status.chained_hooks_directory = installation.previous_global_hooks_path.clone();
+                status.managed_files = installation
+                    .files
+                    .iter()
+                    .map(|file| file.event.clone())
+                    .collect();
+                if installation.version != DISPATCHER_VERSION {
+                    status.state = HookState::InvalidState;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.stale_version",
+                        HookSeverity::Error,
+                        format!(
+                            "global installation state version {} is not supported; reinstall the dispatcher",
+                            installation.version
+                        ),
+                        None,
+                    ));
+                    return Ok(GlobalInspection {
+                        status,
+                        findings,
+                        repairs,
+                    });
+                }
+                if let Err(error) = validate_global_installation(&installation, &layout) {
+                    status.state = HookState::InvalidState;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.invalid_state",
+                        HookSeverity::Error,
+                        error.to_string(),
+                        None,
+                    ));
+                    return Ok(GlobalInspection {
+                        status,
+                        findings,
+                        repairs,
+                    });
+                }
+                status.state = HookState::Installed;
+                let mut config_conflict = false;
+                if values.as_slice() != [installation.configured_hooks_path.as_str()] {
+                    status.state = HookState::OwnershipConflict;
+                    config_conflict = true;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.config_changed",
+                        HookSeverity::Error,
+                        "global core.hooksPath was changed outside Arlott",
+                        Some(installation.configured_hooks_path.clone()),
+                    ));
+                }
+                let observation = observe_dispatcher_files(&layout, &installation.files)?;
+                let mut files_changed = false;
+                for event in &observation.missing {
+                    files_changed = true;
+                    let path = layout.hooks.join(event);
+                    let path_string = path_to_string(&path)?;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.dispatcher_missing",
+                        HookSeverity::Error,
+                        "a managed global hook dispatcher file is missing",
+                        Some(path_string.clone()),
+                    ));
+                    let content = global_wrapper_script(
+                        installation.previous_global_hooks_path.as_deref(),
+                        event,
+                    );
+                    repairs.push(HookRepairChange {
+                        scope: HookScope::Global,
+                        action: "restore".into(),
+                        path: path_string.clone(),
+                        event: event.clone(),
+                        diff: script_diff(&path_string, None, &content),
+                    });
+                }
+                for (event, observed) in &observation.modified {
+                    files_changed = true;
+                    let path = layout.hooks.join(event);
+                    let path_string = path_to_string(&path)?;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.dispatcher_modified",
+                        HookSeverity::Error,
+                        "a managed global hook dispatcher file was modified",
+                        Some(path_string.clone()),
+                    ));
+                    let content = global_wrapper_script(
+                        installation.previous_global_hooks_path.as_deref(),
+                        event,
+                    );
+                    repairs.push(HookRepairChange {
+                        scope: HookScope::Global,
+                        action: "restore".into(),
+                        path: path_string.clone(),
+                        event: event.clone(),
+                        diff: script_diff(&path_string, Some(observed), &content),
+                    });
+                }
+                for entry in &observation.unexpected {
+                    files_changed = true;
+                    status.state = HookState::OwnershipConflict;
+                    findings.push(finding(
+                        HookScope::Global,
+                        "hook.dispatcher_unexpected",
+                        HookSeverity::Error,
+                        "the global dispatcher directory contains an unexpected entry",
+                        Some(entry.clone()),
+                    ));
+                }
+                if files_changed && status.state == HookState::Installed {
+                    status.state = HookState::OwnershipConflict;
+                }
+                if config_conflict || !observation.unexpected.is_empty() {
+                    repairs.clear();
+                }
+            }
+        }
+        Ok(GlobalInspection {
+            status,
+            findings,
+            repairs,
+        })
     }
 
     async fn local_config_values(
@@ -326,6 +1397,26 @@ impl Git {
             .command(
                 cwd,
                 &["config", "--local", "--get-all", "core.hooksPath"],
+                cancel,
+            )
+            .await
+            .map_err(GitError::from)?;
+        match output.status.code() {
+            Some(0) => parse_config_lines(&output.stdout),
+            Some(1) if output.stderr.is_empty() => Ok(Vec::new()),
+            _ => Err(GitError::Process(output.into_failure()).into()),
+        }
+    }
+
+    async fn global_config_values(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, HookError> {
+        let output = self
+            .command(
+                cwd,
+                &["config", "--global", "--get-all", "core.hooksPath"],
                 cancel,
             )
             .await
@@ -378,6 +1469,35 @@ impl Git {
         Ok(())
     }
 
+    async fn set_global_hooks_path(
+        &self,
+        cwd: &Path,
+        value: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), HookError> {
+        self.checked(
+            cwd,
+            &["config", "--global", "core.hooksPath", value],
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn unset_global_hooks_path(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(), HookError> {
+        self.checked(
+            cwd,
+            &["config", "--global", "--unset-all", "core.hooksPath"],
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn rollback_config(
         &self,
         cwd: &Path,
@@ -393,6 +1513,68 @@ impl Git {
             }
         }
     }
+
+    async fn rollback_global_config(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        previous_global: Option<&str>,
+    ) {
+        match previous_global {
+            Some(value) => {
+                let _ = self.set_global_hooks_path(cwd, value, cancel).await;
+            }
+            None => {
+                let _ = self.unset_global_hooks_path(cwd, cancel).await;
+            }
+        }
+    }
+}
+
+fn finding(
+    scope: HookScope,
+    code: &str,
+    severity: HookSeverity,
+    message: impl Into<String>,
+    path: Option<String>,
+) -> HookFinding {
+    HookFinding {
+        scope,
+        code: code.into(),
+        severity,
+        message: message.into(),
+        path,
+    }
+}
+
+fn global_arlott_base() -> Result<PathBuf, HookError> {
+    let config = if let Some(xdg) = nonempty_env("XDG_CONFIG_HOME") {
+        PathBuf::from(xdg)
+    } else if cfg!(windows)
+        && let Some(appdata) = nonempty_env("APPDATA")
+    {
+        PathBuf::from(appdata)
+    } else if let Some(home) = nonempty_env("HOME").or_else(|| nonempty_env("USERPROFILE")) {
+        PathBuf::from(home).join(".config")
+    } else {
+        return Err(HookError::InvalidState(
+            "cannot determine the user configuration directory for global hooks".into(),
+        ));
+    };
+    if !config.is_absolute() {
+        return Err(HookError::InvalidState(
+            "the user configuration directory is not absolute".into(),
+        ));
+    }
+    Ok(config.join("arlott"))
+}
+
+fn nonempty_env(name: &str) -> Option<OsString> {
+    env::var_os(name).filter(|value| !value.is_empty())
+}
+
+fn global_layout() -> Result<ManagedLayout, HookError> {
+    managed_layout_from_base(global_arlott_base()?)
 }
 
 fn managed_layout(common_dir: &Path) -> Result<ManagedLayout, HookError> {
@@ -401,7 +1583,15 @@ fn managed_layout(common_dir: &Path) -> Result<ManagedLayout, HookError> {
             "repository common directory is not absolute".into(),
         ));
     }
-    let base = common_dir.join("arlott");
+    managed_layout_from_base(common_dir.join("arlott"))
+}
+
+fn managed_layout_from_base(base: PathBuf) -> Result<ManagedLayout, HookError> {
+    if !base.is_absolute() {
+        return Err(HookError::InvalidState(
+            "dispatcher base directory is not absolute".into(),
+        ));
+    }
     let hooks = base.join("hooks");
     let state = base.join(STATE_FILE_NAME);
     if let Some(metadata) = check_not_symlink(&base, "dispatcher parent is a symbolic link")?
@@ -445,23 +1635,36 @@ fn check_not_symlink(
 }
 
 fn read_installation(state_path: &Path) -> Result<Option<HookInstallation>, HookError> {
+    read_json_state(state_path, "installation state")
+}
+
+fn read_global_installation(
+    state_path: &Path,
+) -> Result<Option<GlobalHookInstallation>, HookError> {
+    read_json_state(state_path, "global installation state")
+}
+
+fn read_json_state<T: DeserializeOwned>(
+    state_path: &Path,
+    label: &'static str,
+) -> Result<Option<T>, HookError> {
     let Some(metadata) = check_not_symlink(state_path, "installation state is a symbolic link")?
     else {
         return Ok(None);
     };
     if !metadata.is_file() {
-        return Err(HookError::InvalidState(
-            "installation state is not a regular file".into(),
-        ));
+        return Err(HookError::InvalidState(format!(
+            "{label} is not a regular file"
+        )));
     }
     if metadata.len() > STATE_LIMIT {
-        return Err(HookError::InvalidState(
-            "installation state exceeds the input limit".into(),
-        ));
+        return Err(HookError::InvalidState(format!(
+            "{label} exceeds the input limit"
+        )));
     }
     let bytes = fs::read(state_path)?;
     let installation = serde_json::from_slice(&bytes)
-        .map_err(|_| HookError::InvalidState("installation state is not valid JSON".into()))?;
+        .map_err(|_| HookError::InvalidState(format!("{label} is not valid JSON")))?;
     Ok(Some(installation))
 }
 
@@ -487,13 +1690,37 @@ fn validate_installation(
             "installation state has no chained hooks directory".into(),
         ));
     }
-    if installation.files.is_empty() {
+    validate_installation_files(&installation.files)
+}
+
+fn validate_global_installation(
+    installation: &GlobalHookInstallation,
+    layout: &ManagedLayout,
+) -> Result<(), HookError> {
+    if installation.version != DISPATCHER_VERSION {
+        return Err(HookError::InvalidState(
+            "unsupported global hook dispatcher version".into(),
+        ));
+    }
+    let configured = path_to_string(&layout.hooks)?;
+    if installation.dispatcher_directory != configured
+        || installation.configured_hooks_path != configured
+    {
+        return Err(HookError::InvalidState(
+            "global installation state belongs to a different dispatcher directory".into(),
+        ));
+    }
+    validate_installation_files(&installation.files)
+}
+
+fn validate_installation_files(files: &[HookFile]) -> Result<(), HookError> {
+    if files.is_empty() {
         return Err(HookError::InvalidState(
             "installation state lists no dispatcher files".into(),
         ));
     }
     let mut previous: Option<&str> = None;
-    for file in &installation.files {
+    for file in files {
         if !valid_hook_name(&file.event) {
             return Err(HookError::InvalidState(
                 "installation state has an invalid hook event".into(),
@@ -514,10 +1741,62 @@ fn validate_installation(
     Ok(())
 }
 
-fn verify_dispatcher_files(
+fn observe_dispatcher_files(
     layout: &ManagedLayout,
-    installation: &HookInstallation,
-) -> Result<(), HookError> {
+    files: &[HookFile],
+) -> Result<DispatcherObservation, HookError> {
+    let entries = match fs::read_dir(&layout.hooks) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DispatcherObservation {
+                missing: files.iter().map(|file| file.event.clone()).collect(),
+                modified: Vec::new(),
+                unexpected: Vec::new(),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut observed = BTreeMap::new();
+    let mut unexpected = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            unexpected.push("<non-utf-8>".into());
+            continue;
+        };
+        if !entry.file_type()?.is_file() {
+            unexpected.push(path_to_string(&entry.path())?);
+            continue;
+        }
+        observed.insert(name.to_owned(), entry.path());
+    }
+    let mut missing = Vec::new();
+    let mut modified = Vec::new();
+    for file in files {
+        match observed.remove(&file.event) {
+            Some(path) => {
+                let metadata = fs::symlink_metadata(&path)?;
+                let bytes = fs::read(&path)?;
+                if digest_hex(&bytes) != file.sha256 || !is_executable(&metadata) {
+                    modified.push((file.event.clone(), bytes));
+                }
+            }
+            None => missing.push(file.event.clone()),
+        }
+    }
+    for path in observed.into_values() {
+        unexpected.push(path_to_string(&path)?);
+    }
+    unexpected.sort();
+    Ok(DispatcherObservation {
+        missing,
+        modified,
+        unexpected,
+    })
+}
+
+fn verify_dispatcher_files(layout: &ManagedLayout, files: &[HookFile]) -> Result<(), HookError> {
     let entries = match fs::read_dir(&layout.hooks) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -543,12 +1822,12 @@ fn verify_dispatcher_files(
         }
         observed.insert(name.to_owned(), entry.path());
     }
-    if observed.len() != installation.files.len() {
+    if observed.len() != files.len() {
         return Err(HookError::OwnershipConflict(
             "dispatcher files do not match the installation state".into(),
         ));
     }
-    for file in &installation.files {
+    for file in files {
         let Some(path) = observed.remove(&file.event) else {
             return Err(HookError::OwnershipConflict(
                 "a managed hook dispatcher file is missing".into(),
@@ -592,6 +1871,233 @@ fn restore_dispatcher(
     Ok(())
 }
 
+fn restore_global_dispatcher(
+    layout: &ManagedLayout,
+    installation: &GlobalHookInstallation,
+    events: &[String],
+) -> Result<(), HookError> {
+    match fs::symlink_metadata(&layout.hooks) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(HookError::OwnershipConflict(
+                "global dispatcher directory was replaced during rollback".into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&layout.hooks)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    for event in events {
+        let content =
+            global_wrapper_script(installation.previous_global_hooks_path.as_deref(), event);
+        atomic_write(&layout.hooks.join(event), &content, 0o755)?;
+    }
+    Ok(())
+}
+
+fn ensure_repair_directory(
+    layout: &ManagedLayout,
+    created: &mut Vec<PathBuf>,
+) -> Result<(), HookError> {
+    match fs::symlink_metadata(&layout.hooks) {
+        Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_dir() => Ok(()),
+        Ok(_) => Err(HookError::OwnershipConflict(
+            "a managed hook dispatcher directory was replaced".into(),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&layout.hooks)?;
+            created.push(layout.hooks.clone());
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_executable(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+fn rollback_applied(applied: &[(PathBuf, Option<Vec<u8>>)], created_dirs: &[PathBuf]) {
+    for (path, previous) in applied.iter().rev() {
+        match previous {
+            Some(bytes) => {
+                let _ = atomic_write(path, bytes, 0o755);
+            }
+            None => {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    for directory in created_dirs.iter().rev() {
+        let _ = fs::remove_dir(directory);
+    }
+}
+
+fn detect_hook_managers(
+    expected: &RepositorySnapshot,
+    effective_hooks: &Path,
+) -> Result<Vec<DetectedHookManager>, HookError> {
+    let root = expected
+        .location
+        .worktree
+        .as_deref()
+        .unwrap_or(&expected.location.common_dir);
+    let mut evidence: BTreeMap<HookManager, BTreeSet<String>> = BTreeMap::new();
+    if exists_any(&root.join(".husky")) {
+        evidence
+            .entry(HookManager::Husky)
+            .or_default()
+            .insert(".husky".into());
+    }
+    for name in LEFTHOOK_CONFIG_FILES {
+        if exists_non_directory(&root.join(name)) {
+            evidence
+                .entry(HookManager::Lefthook)
+                .or_default()
+                .insert((*name).into());
+        }
+    }
+    for name in PRE_COMMIT_CONFIG_FILES {
+        if exists_non_directory(&root.join(name)) {
+            evidence
+                .entry(HookManager::PreCommit)
+                .or_default()
+                .insert((*name).into());
+        }
+    }
+    let effective_name = effective_hooks.to_string_lossy().replace('\\', "/");
+    if effective_name
+        .split('/')
+        .any(|component| component.eq_ignore_ascii_case(".husky"))
+    {
+        evidence
+            .entry(HookManager::Husky)
+            .or_default()
+            .insert(effective_display(root, effective_hooks));
+    }
+    for event in existing_hook_events(effective_hooks)? {
+        let path = effective_hooks.join(&event);
+        let Some(content) = read_bounded_regular_file(&path)? else {
+            continue;
+        };
+        let lower = String::from_utf8_lossy(&content).to_ascii_lowercase();
+        if lower.contains("lefthook") {
+            evidence
+                .entry(HookManager::Lefthook)
+                .or_default()
+                .insert(format!("hook:{event}"));
+        }
+        if lower.contains("file generated by pre-commit")
+            || lower.contains("pre-commit.com")
+            || lower.contains("pre-commit install")
+        {
+            evidence
+                .entry(HookManager::PreCommit)
+                .or_default()
+                .insert(format!("hook:{event}"));
+        }
+        if lower.contains("husky.sh") || lower.contains("# husky") {
+            evidence
+                .entry(HookManager::Husky)
+                .or_default()
+                .insert(format!("hook:{event}"));
+        }
+    }
+    Ok(evidence
+        .into_iter()
+        .map(|(manager, values)| DetectedHookManager {
+            manager,
+            evidence: values.into_iter().collect(),
+        })
+        .collect())
+}
+
+fn exists_any(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn exists_non_directory(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_file() || metadata.file_type().is_symlink(),
+        Err(_) => false,
+    }
+}
+
+fn read_bounded_regular_file(path: &Path) -> Result<Option<Vec<u8>>, HookError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_file() || metadata.len() > MANAGER_SCAN_LIMIT {
+        return Ok(None);
+    }
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    Read::take(file, MANAGER_SCAN_LIMIT).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn effective_display(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+        Err(_) => path.to_string_lossy().replace('\\', "/"),
+    }
+}
+
+fn script_diff(path: &str, observed: Option<&[u8]>, expected: &[u8]) -> String {
+    let mut diff = format!("--- a/{path}\n+++ b/{path}\n");
+    if let Some(observed) = observed {
+        for line in String::from_utf8_lossy(observed).lines() {
+            diff.push('-');
+            diff.push_str(line);
+            diff.push('\n');
+        }
+    }
+    for line in String::from_utf8_lossy(expected).lines() {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    diff
+}
+
+fn repair_plan(changes: Vec<HookRepairChange>) -> Option<HookRepairPlan> {
+    if changes.is_empty() {
+        return None;
+    }
+    let digest = repair_digest(&changes);
+    Some(HookRepairPlan { digest, changes })
+}
+
+fn repair_digest(changes: &[HookRepairChange]) -> String {
+    let mut hasher = Sha256::new();
+    for change in changes {
+        hasher.update(change.scope.as_str().as_bytes());
+        hasher.update([0]);
+        hasher.update(change.action.as_bytes());
+        hasher.update([0]);
+        hasher.update(change.path.as_bytes());
+        hasher.update([0]);
+        hasher.update(change.event.as_bytes());
+        hasher.update([0]);
+        hasher.update(change.diff.as_bytes());
+        hasher.update([0]);
+    }
+    let digest = hasher.finalize();
+    digest_hex(digest.as_slice())
+}
+
 fn existing_hook_events(directory: &Path) -> Result<Vec<String>, HookError> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -612,6 +2118,8 @@ fn existing_hook_events(directory: &Path) -> Result<Vec<String>, HookError> {
             events.push(name.to_owned());
         }
     }
+    events.sort();
+    events.dedup();
     Ok(events)
 }
 
@@ -642,6 +2150,35 @@ fn wrapper_script(previous_directory: &str, event: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn global_wrapper_script(previous_global: Option<&str>, event: &str) -> Vec<u8> {
+    let body = match previous_global {
+        Some(previous) if Path::new(previous).is_absolute() => {
+            let original = if previous.ends_with('/') {
+                format!("{previous}{event}")
+            } else {
+                format!("{previous}/{event}")
+            };
+            let original = shell_single_quote(&original);
+            format!(
+                "original='{original}'\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+            )
+        }
+        Some(previous) => {
+            let previous = shell_single_quote(previous);
+            format!(
+                "previous='{previous}'\nroot=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0\noriginal=\"$root/$previous/{event}\"\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+            )
+        }
+        None => format!(
+            "common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0\noriginal=\"$common/hooks/{event}\"\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+        ),
+    };
+    format!(
+        "#!/bin/sh\n# Arlott owned global hook dispatcher v1. Do not edit.\n# Event: {event}\n{body}"
+    )
+    .into_bytes()
+}
+
 fn shell_single_quote(value: &str) -> String {
     value.replace('\'', "'\\''")
 }
@@ -653,9 +2190,28 @@ fn ensure_directory(path: &Path, created: &mut Vec<PathBuf>) -> Result<(), HookE
             "dispatcher parent is not a directory".into(),
         )),
         None => {
-            fs::create_dir(path)?;
-            created.push(path.to_path_buf());
-            Ok(())
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                ensure_directory(parent, created)?;
+            }
+            match fs::create_dir(path) {
+                Ok(()) => {
+                    created.push(path.to_path_buf());
+                    Ok(())
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    match check_not_symlink(path, "dispatcher parent is a symbolic link")? {
+                        Some(metadata) if metadata.is_dir() => Ok(()),
+                        Some(_) => Err(HookError::InvalidState(
+                            "dispatcher parent is not a directory".into(),
+                        )),
+                        None => Err(error.into()),
+                    }
+                }
+                Err(error) => Err(error.into()),
+            }
         }
     }
 }

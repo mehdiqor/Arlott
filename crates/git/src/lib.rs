@@ -12,7 +12,12 @@ mod worktree;
 use arlott_application::git::{
     Head, ObjectId, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
 };
-pub use hooks::{HookError, HookFile, HookInstallOutcome, HookInstallation, HookRemovalOutcome};
+pub use hooks::{
+    DetectedHookManager, GlobalHookConsent, GlobalHookInstallOutcome, GlobalHookInstallation,
+    GlobalHookRemovalOutcome, HookError, HookFile, HookFinding, HookInstallOptions,
+    HookInstallOutcome, HookInstallation, HookManager, HookRemovalOutcome, HookRepairChange,
+    HookRepairPlan, HookScope, HookScopeStatus, HookSeverity, HookState, HookStatus,
+};
 pub use process::ProcessError;
 use std::{
     ffi::{OsStr, OsString},

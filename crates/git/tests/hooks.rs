@@ -1,4 +1,7 @@
-use arlott_git::{CancellationToken, Git, HookError};
+use arlott_git::{
+    CancellationToken, Git, GlobalHookConsent, HookError, HookInstallOptions, HookManager,
+    HookScope, HookSeverity, HookState,
+};
 use std::{
     env,
     ffi::OsString,
@@ -80,7 +83,6 @@ impl Fixture {
         Command::new("git")
             .current_dir(cwd)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self._home.path().join("empty-global"))
             .env("GIT_AUTHOR_NAME", "Arlott Fixture")
             .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
             .env("GIT_COMMITTER_NAME", "Arlott Fixture")
@@ -125,6 +127,31 @@ impl Fixture {
 
     fn state_path(&self) -> PathBuf {
         self.managed_base().join("hook-installation.json")
+    }
+
+    fn global_base(&self) -> PathBuf {
+        self._home.path().join(".config").join("arlott")
+    }
+
+    fn global_state_path(&self) -> PathBuf {
+        self.global_base().join("hook-installation.json")
+    }
+
+    fn global_hooks_path(&self) -> Option<String> {
+        let output = self.git_output(
+            &self.repository,
+            &["config", "--global", "--get", "core.hooksPath"],
+        );
+        match output.status.code() {
+            Some(0) => Some(
+                String::from_utf8(output.stdout)
+                    .expect("text config")
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned(),
+            ),
+            Some(1) => None,
+            other => panic!("unexpected git config status {other:?}"),
+        }
     }
 }
 
@@ -694,4 +721,597 @@ async fn preserves_blocking_exit_status_through_dispatcher() {
         .await
         .expect("remove blocking dispatcher");
     assert!(removal.removed);
+}
+
+#[tokio::test]
+async fn detects_other_managers_and_requires_explicit_chaining_consent() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let log = fixture.temp.path().join("manager.log");
+    let husky = fixture.repository.join(".husky");
+    write_hook(
+        &husky,
+        "pre-commit",
+        &append_hook_script(&log, "husky-pre-commit"),
+    );
+    fs::write(fixture.repository.join("lefthook.yml"), "pre-commit: {}\n")
+        .expect("lefthook fixture");
+    fs::write(
+        fixture.repository.join(".pre-commit-config.yaml"),
+        "repos: []\n",
+    )
+    .expect("pre-commit fixture");
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before manager status");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("inspect manager files");
+    assert_eq!(
+        status
+            .managers
+            .iter()
+            .map(|manager| manager.manager)
+            .collect::<Vec<_>>(),
+        [
+            HookManager::Husky,
+            HookManager::Lefthook,
+            HookManager::PreCommit
+        ]
+    );
+    assert!(
+        status
+            .managers
+            .iter()
+            .find(|manager| manager.manager == HookManager::Husky)
+            .is_some_and(|manager| manager.evidence.iter().any(|entry| entry == ".husky"))
+    );
+
+    let husky_value = path_slash(&husky);
+    fixture.run(&["config", "--local", "core.hooksPath", &husky_value]);
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before status");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("inspect hooks");
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.manager_detected"
+                && finding.severity == HookSeverity::Warning)
+    );
+    assert_eq!(status.local.state, HookState::NotInstalled);
+    assert!(!fixture.managed_base().exists());
+
+    assert!(matches!(
+        git.install_hooks(&expected, &cancel).await,
+        Err(HookError::ExistingManagerConflict(list))
+            if list.contains("husky")
+                && list.contains("lefthook")
+                && list.contains("pre-commit")
+    ));
+    assert_eq!(
+        fixture.local_hooks_path().as_deref(),
+        Some(husky_value.as_str())
+    );
+    assert!(!fixture.managed_base().exists());
+
+    let partial = HookInstallOptions::chain([HookManager::Husky]);
+    assert!(matches!(
+        git.install_hooks_with_options(&expected, &partial, &cancel)
+            .await,
+        Err(HookError::ExistingManagerConflict(list))
+            if !list.contains("husky")
+                && list.contains("lefthook")
+                && list.contains("pre-commit")
+    ));
+
+    let options = HookInstallOptions::chain([
+        HookManager::Husky,
+        HookManager::Lefthook,
+        HookManager::PreCommit,
+    ]);
+    let installed = git
+        .install_hooks_with_options(&expected, &options, &cancel)
+        .await
+        .expect("install with manager consent");
+    assert!(installed.changed);
+    assert!(same_directory(
+        Path::new(&installed.installation.chained_hooks_directory),
+        &husky
+    ));
+    fixture.commit_file("one.txt", "one\n", "fixture: one");
+    assert_eq!(log_lines(&log), ["husky-pre-commit"]);
+
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before removal");
+    let removal = git
+        .uninstall_hooks(&expected, &cancel)
+        .await
+        .expect("remove dispatcher");
+    assert!(removal.removed);
+    assert_eq!(
+        fixture.local_hooks_path().as_deref(),
+        Some(husky_value.as_str())
+    );
+}
+
+#[tokio::test]
+async fn global_install_requires_consent_and_preserves_unrelated_repositories() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let other = fixture.temp.path().join("unrelated repo");
+    fs::create_dir(&other).expect("unrelated repository directory");
+    fixture.run_in(&other, &["init", "--initial-branch=main", "--template="]);
+    fixture.run_in(&other, &["config", "user.name", "Arlott Fixture"]);
+    fixture.run_in(&other, &["config", "user.email", "fixture@example.invalid"]);
+    let default_log = fixture.temp.path().join("default.log");
+    write_hook(
+        &other.join(".git").join("hooks"),
+        "pre-commit",
+        &append_hook_script(&default_log, "default"),
+    );
+    fs::write(other.join("other.txt"), "other\n").expect("unrelated file");
+    fixture.run_in(&other, &["add", "--", "other.txt"]);
+    fixture.run_in(&other, &["commit", "-m", "fixture: other"]);
+    assert_eq!(log_lines(&default_log), ["default"]);
+    fs::write(&default_log, "").expect("reset log");
+
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let consent = GlobalHookConsent::explicit_user_consent();
+    let installed = git
+        .install_global_hooks(&fixture.repository, consent, &cancel)
+        .await
+        .expect("install global dispatcher");
+    assert!(installed.changed);
+    assert_eq!(installed.installation.previous_global_hooks_path, None);
+    assert_eq!(
+        fixture.global_hooks_path().as_deref(),
+        Some(installed.installation.configured_hooks_path.as_str())
+    );
+
+    fs::write(other.join("second.txt"), "second\n").expect("unrelated file");
+    fixture.run_in(&other, &["add", "--", "second.txt"]);
+    fixture.run_in(&other, &["commit", "-m", "fixture: second"]);
+    assert_eq!(log_lines(&default_log), ["default"]);
+    assert!(!other.join(".git").join("arlott").exists());
+
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after global install");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("inspect global hooks");
+    assert_eq!(status.global.state, HookState::Installed);
+    assert_eq!(status.local.state, HookState::NotInstalled);
+    assert!(
+        status
+            .findings
+            .iter()
+            .all(|finding| finding.severity != HookSeverity::Error)
+    );
+
+    let state_before = fs::read(fixture.global_state_path()).expect("global state");
+    let repeat = git
+        .install_global_hooks(&fixture.repository, consent, &cancel)
+        .await
+        .expect("repeat global install");
+    assert!(!repeat.changed);
+    assert_eq!(
+        fs::read(fixture.global_state_path()).expect("state unchanged"),
+        state_before
+    );
+
+    let wrapper = fixture.global_base().join("hooks").join("pre-commit");
+    let original = fs::read(&wrapper).expect("global wrapper");
+    fs::write(&wrapper, b"#!/bin/sh\nexit 1\n").expect("modified global wrapper");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("inspect modified global wrapper");
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.dispatcher_modified"
+                && finding.scope == HookScope::Global)
+    );
+    let plan = status.repair.clone().expect("global repair plan");
+    let repaired = git
+        .apply_hook_repair(&expected, &plan, &cancel)
+        .await
+        .expect("repair global wrapper");
+    assert_eq!(repaired.global.state, HookState::Installed);
+    assert_eq!(
+        fs::read(&wrapper).expect("global wrapper restored"),
+        original
+    );
+
+    let external = path_slash(&fixture.temp.path().join("external global hooks"));
+    fixture.run(&["config", "--global", "core.hooksPath", &external]);
+    assert!(matches!(
+        git.uninstall_global_hooks(&fixture.repository, &cancel)
+            .await,
+        Err(HookError::OwnershipConflict(_))
+    ));
+    assert_eq!(
+        fixture.global_hooks_path().as_deref(),
+        Some(external.as_str())
+    );
+    assert!(
+        fixture
+            .global_base()
+            .join("hooks")
+            .join("pre-commit")
+            .is_file()
+    );
+
+    fixture.run(&[
+        "config",
+        "--global",
+        "core.hooksPath",
+        &installed.installation.configured_hooks_path,
+    ]);
+    let removal = git
+        .uninstall_global_hooks(&fixture.repository, &cancel)
+        .await
+        .expect("remove global dispatcher");
+    assert!(removal.removed);
+    assert_eq!(removal.restored_global_hooks_path, None);
+    assert_eq!(fixture.global_hooks_path(), None);
+    assert!(!fixture.global_base().join("hooks").exists());
+    assert!(!fixture.global_state_path().exists());
+
+    fs::write(&default_log, "").expect("reset log");
+    fs::write(other.join("third.txt"), "third\n").expect("unrelated file");
+    fixture.run_in(&other, &["add", "--", "third.txt"]);
+    fixture.run_in(&other, &["commit", "-m", "fixture: third"]);
+    assert_eq!(log_lines(&default_log), ["default"]);
+}
+
+#[tokio::test]
+async fn global_install_chains_and_restores_previous_global_hooks() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let previous = fixture.temp.path().join("previous global hooks");
+    let log = fixture.temp.path().join("previous.log");
+    write_hook(
+        &previous,
+        "pre-commit",
+        &append_hook_script(&log, "previous-global"),
+    );
+    let previous_value = path_slash(&previous);
+    fixture.run(&["config", "--global", "core.hooksPath", &previous_value]);
+
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let installed = git
+        .install_global_hooks(
+            &fixture.repository,
+            GlobalHookConsent::explicit_user_consent(),
+            &cancel,
+        )
+        .await
+        .expect("install global dispatcher");
+    assert_eq!(
+        installed.installation.previous_global_hooks_path.as_deref(),
+        Some(previous_value.as_str())
+    );
+    fixture.commit_file("one.txt", "one\n", "fixture: one");
+    assert_eq!(log_lines(&log), ["previous-global"]);
+
+    let removal = git
+        .uninstall_global_hooks(&fixture.repository, &cancel)
+        .await
+        .expect("remove global dispatcher");
+    assert!(removal.removed);
+    assert_eq!(
+        removal.restored_global_hooks_path.as_deref(),
+        Some(previous_value.as_str())
+    );
+    assert_eq!(
+        fixture.global_hooks_path().as_deref(),
+        Some(previous_value.as_str())
+    );
+    fixture.commit_file("two.txt", "two\n", "fixture: two");
+    assert_eq!(log_lines(&log), ["previous-global", "previous-global"]);
+}
+
+#[tokio::test]
+async fn doctor_reports_and_repairs_changed_dispatcher_files_only_for_fresh_plans() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let log = fixture.temp.path().join("hook.log");
+    let (custom, _) = configure_existing_hooks(&fixture, &log);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before install");
+    let installed = git
+        .install_hooks(&expected, &cancel)
+        .await
+        .expect("install dispatcher");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after install");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("healthy status");
+    assert_eq!(status.local.state, HookState::Installed);
+    assert!(
+        status
+            .findings
+            .iter()
+            .all(|finding| finding.severity != HookSeverity::Error)
+    );
+    assert!(status.repair.is_none());
+
+    let pre_commit = fixture.managed_hooks().join("pre-commit");
+    let original_pre_commit = fs::read(&pre_commit).expect("managed wrapper");
+    fs::remove_file(&pre_commit).expect("missing wrapper");
+    let commit_msg = fixture.managed_hooks().join("commit-msg");
+    fs::write(&commit_msg, b"#!/bin/sh\nexit 9\n").expect("modified wrapper");
+    let state_before = fs::read(fixture.state_path()).expect("state before status");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("broken status");
+    assert_eq!(status.local.state, HookState::OwnershipConflict);
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.dispatcher_missing")
+    );
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.dispatcher_modified")
+    );
+    let plan = status.repair.clone().expect("repair plan");
+    assert_eq!(plan.changes.len(), 2);
+    assert!(
+        plan.changes
+            .iter()
+            .any(|change| change.event == "commit-msg"
+                && change.diff.contains("-#!/bin/sh")
+                && change.diff.contains("+#!/bin/sh"))
+    );
+    assert_eq!(
+        fs::read(fixture.state_path()).expect("state unchanged"),
+        state_before
+    );
+    assert!(!pre_commit.exists());
+
+    let repaired = git
+        .apply_hook_repair(&expected, &plan, &cancel)
+        .await
+        .expect("apply repair");
+    assert_eq!(repaired.local.state, HookState::Installed);
+    assert!(repaired.repair.is_none());
+    assert_eq!(
+        fs::read(&pre_commit).expect("wrapper restored"),
+        original_pre_commit
+    );
+    assert!(
+        repaired
+            .findings
+            .iter()
+            .all(|finding| finding.severity != HookSeverity::Error)
+    );
+
+    fs::write(&commit_msg, b"#!/bin/sh\nexit 8\n").expect("modified again");
+    assert!(matches!(
+        git.apply_hook_repair(&expected, &plan, &cancel).await,
+        Err(HookError::StaleRepairPlan)
+    ));
+    assert_eq!(
+        fs::read(&commit_msg).expect("edited wrapper preserved"),
+        b"#!/bin/sh\nexit 8\n"
+    );
+
+    fixture.run(&["config", "--local", "core.hooksPath", &path_slash(&custom)]);
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("external config status");
+    assert_eq!(status.local.state, HookState::OwnershipConflict);
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.config_changed")
+    );
+    assert!(status.repair.is_none());
+    assert!(matches!(
+        git.apply_hook_repair(&expected, &plan, &cancel).await,
+        Err(HookError::StaleRepairPlan) | Err(HookError::RepairUnavailable(_))
+    ));
+
+    fixture.run(&[
+        "config",
+        "--local",
+        "core.hooksPath",
+        &installed.installation.configured_hooks_path,
+    ]);
+    fs::remove_file(fixture.state_path()).expect("remove state");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("missing state status");
+    assert_eq!(status.local.state, HookState::MissingState);
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.missing_state")
+    );
+    assert!(status.repair.is_none());
+}
+
+#[tokio::test]
+async fn doctor_reports_unexpected_files_broken_chains_and_stale_state() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let log = fixture.temp.path().join("hook.log");
+    let (custom, _) = configure_existing_hooks(&fixture, &log);
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before install");
+    git.install_hooks(&expected, &cancel)
+        .await
+        .expect("install dispatcher");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after install");
+
+    fs::write(fixture.managed_hooks().join("extra"), "external\n").expect("extra dispatcher file");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("unexpected file status");
+    assert_eq!(status.local.state, HookState::OwnershipConflict);
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.dispatcher_unexpected")
+    );
+    assert!(status.repair.is_none());
+    fs::remove_file(fixture.managed_hooks().join("extra")).expect("remove extra file");
+
+    fs::remove_dir_all(&custom).expect("remove chained directory");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("broken chain status");
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.chained_directory_missing")
+    );
+    assert!(status.repair.is_none());
+
+    let state = fs::read_to_string(fixture.state_path()).expect("state text");
+    let mut value: serde_json::Value = serde_json::from_str(&state).expect("state JSON");
+    value["version"] = serde_json::json!(99);
+    fs::write(
+        fixture.state_path(),
+        serde_json::to_vec_pretty(&value).expect("state bytes"),
+    )
+    .expect("stale state");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("stale state status");
+    assert_eq!(status.local.state, HookState::InvalidState);
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.stale_version")
+    );
+    assert!(status.repair.is_none());
+}
+
+#[tokio::test]
+async fn doctor_repairs_missing_dispatcher_directory_and_non_executable_wrappers() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before install");
+    git.install_hooks(&expected, &cancel)
+        .await
+        .expect("install dispatcher");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after install");
+
+    let hooks_dir = fixture.managed_hooks();
+    fs::remove_dir_all(&hooks_dir).expect("remove dispatcher directory");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("missing directory status");
+    assert_eq!(status.local.state, HookState::OwnershipConflict);
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.code == "hook.dispatcher_missing")
+    );
+    let plan = status
+        .repair
+        .clone()
+        .expect("repair plan for missing directory");
+    assert_eq!(plan.changes.len(), status.local.managed_files.len());
+    let repaired = git
+        .apply_hook_repair(&expected, &plan, &cancel)
+        .await
+        .expect("repair missing directory");
+    assert_eq!(repaired.local.state, HookState::Installed);
+    assert!(hooks_dir.is_dir());
+    assert!(repaired.repair.is_none());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let wrapper = hooks_dir.join("pre-commit");
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o644))
+            .expect("remove execute permission");
+        let status = git
+            .inspect_hooks(&expected, &cancel)
+            .await
+            .expect("non-executable wrapper status");
+        assert_eq!(status.local.state, HookState::OwnershipConflict);
+        assert!(
+            status
+                .findings
+                .iter()
+                .any(|finding| finding.code == "hook.dispatcher_modified")
+        );
+        let plan = status.repair.clone().expect("repair plan for file mode");
+        let repaired = git
+            .apply_hook_repair(&expected, &plan, &cancel)
+            .await
+            .expect("repair file mode");
+        assert_eq!(repaired.local.state, HookState::Installed);
+        assert!(repaired.repair.is_none());
+        assert_ne!(
+            fs::metadata(&wrapper)
+                .expect("repaired wrapper")
+                .permissions()
+                .mode()
+                & 0o111,
+            0
+        );
+    }
 }
