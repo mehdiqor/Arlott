@@ -1,6 +1,6 @@
 # Guard worktree creation and cleanup with a registry and path checks
 
-**Status** · Verified on macOS ARM64; native Windows acceptance pending
+**Status** · Verified on macOS ARM64, Linux and native Windows x64
 
 **Reviewed** · 2026-12-26
 
@@ -51,7 +51,7 @@ cargo test -p arlott --test worktree --all-features --locked
 cargo check -p arlott-git --test worktree --all-features --locked --target x86_64-pc-windows-gnu
 ```
 
-The macOS fixtures cover the standalone guards and the workflow receipt path. The workflow test opens a hotfix through digest approval while a sibling feature checkout is staged and untracked, verifies the registry and journal, and checks that cleanup blocks dirty and locked checkouts, and verifies that a fresh approval can reopen the same path after the former branch is deleted. On Unix, a disposable Git proxy ends the process before and after real worktree mutations. Repeating the approved command creates a single branch, adopts the created checkout, removes the temporary lock and reconciles cleanup without a duplicate write. The workspace formatting check passes after D05 repaired the baseline formatter drift. The Windows junction and disk-probe tests still need their native run.
+The macOS fixtures cover the standalone guards and the workflow receipt path. The workflow test opens a hotfix through digest approval while a sibling feature checkout is staged and untracked, verifies the registry and journal, and checks that cleanup blocks dirty and locked checkouts, and verifies that a fresh approval can reopen the same path after the former branch is deleted. On Unix, a disposable Git proxy ends the process before and after real worktree mutations. Repeating the approved command creates a single branch, adopts the created checkout, removes the temporary lock and reconciles cleanup without a duplicate write. The workspace formatting check passes after D05 repaired the baseline formatter drift. The [native Windows job](https://github.com/mehdiqor/Arlott/actions/runs/51979286866/job/160711775240) ran four CLI tests, four Git adapter tests and two storage tests successfully. They include insufficient-space rejection, junction rejection and a successful open and removal using a verbatim Windows path. The [Linux job](https://github.com/mehdiqor/Arlott/actions/runs/51979560872/job/160712628324) passed the workspace suite. The macOS workspace passed 109 tests, with two manual tests ignored.
 
 Snapshot worktree paths keep the spelling Git reports. On Windows, a temporary directory inherited through an 8.3 short alias can differ from Git's long path spelling. On macOS, temporary paths under `/var` resolve to `/private/var`. Cleanup compares canonical paths.
 
