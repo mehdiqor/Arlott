@@ -59,6 +59,25 @@ fn plan_with(operation_id: &str, policy: &str, steps: Vec<ExecutionStep>) -> Exe
     .expect("valid plan")
 }
 
+#[test]
+fn rejects_self_dependent_steps() {
+    let mut invalid = step("write", "main", &[]);
+    invalid.depends_on.push(invalid.id.clone());
+    assert!(
+        ExecutionPlan::new(
+            "operation",
+            "repo",
+            "action",
+            "main",
+            "/worktree",
+            "policy",
+            base_expected(),
+            vec![invalid]
+        )
+        .is_err()
+    );
+}
+
 fn single_plan(operation_id: &str, policy: &str) -> ExecutionPlan {
     plan_with(
         operation_id,

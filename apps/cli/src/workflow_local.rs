@@ -51,10 +51,18 @@ pub(super) async fn commit(
     submit(planned, message.as_deref(), approve, git, cancel).await
 }
 
+pub(super) struct SyncOptions {
+    pub source: Option<String>,
+    pub strategy: Option<String>,
+    pub approve: Option<String>,
+}
+
 pub(super) async fn sync(
-    source: Option<String>,
-    strategy: Option<String>,
-    approve: Option<String>,
+    SyncOptions {
+        source,
+        strategy,
+        approve,
+    }: SyncOptions,
     directory: &Path,
     git: &Git,
     cancel: &CancellationToken,
@@ -179,7 +187,16 @@ async fn submit(
     git: &Git,
     cancel: &CancellationToken,
 ) -> Result<Value, Diagnostic> {
-    let plan = execution_plan(&planned, message, approve.as_deref())?;
+    let index = if planned.action == "commit" {
+        Some(
+            git.index_digest(&planned.worktree, cancel)
+                .await
+                .map_err(commit::git_diagnostic)?,
+        )
+    } else {
+        None
+    };
+    let plan = execution_plan(&planned, message, approve.as_deref(), index)?;
     match approve {
         Some(approval) => apply_plan(plan, git, cancel, approval).await,
         None => Ok(plan_result(&plan, true)),
@@ -190,6 +207,7 @@ fn execution_plan(
     planned: &Plan,
     message: Option<&str>,
     approval: Option<&str>,
+    index: Option<String>,
 ) -> Result<ExecutionPlan, Diagnostic> {
     let common = fs::canonicalize(&planned.repository).map_err(|_| Diagnostic::workflow_state())?;
     let repository_id = common
@@ -199,6 +217,9 @@ fn execution_plan(
     let mut plan =
         ExecutionPlan::from_workflow_details("workflow-preview", repository_id, planned, message)
             .map_err(Diagnostic::workflow_execution)?;
+    if let Some(index) = index {
+        plan.pin_index(index);
+    }
     bind_operation_attempt(&mut plan, repository_id, attempt.as_deref())
         .map_err(Diagnostic::workflow_execution)?;
     shared::verify_approval(&plan, approval)?;

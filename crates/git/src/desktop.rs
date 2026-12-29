@@ -1385,6 +1385,9 @@ impl Git {
         if resolved != *base {
             return Err(EffectError::Conflict);
         }
+        self.guard_ignored_paths(worktree, base, &cancel)
+            .await
+            .map_err(effect_git_error)?;
         let directory = tempfile::tempdir().map_err(|_| EffectError::Unavailable)?;
         let todo_path = directory.path().join("todo");
         fs::write(&todo_path, todo).map_err(|_| EffectError::Unavailable)?;

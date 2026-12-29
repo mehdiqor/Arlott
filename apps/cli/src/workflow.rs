@@ -166,9 +166,11 @@ pub(super) async fn run(
                 ..
             } => {
                 local::sync(
-                    source,
-                    strategy,
-                    approve,
+                    local::SyncOptions {
+                        source,
+                        strategy,
+                        approve,
+                    },
                     directory,
                     git,
                     cancel,

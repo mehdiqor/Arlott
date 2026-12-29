@@ -22,6 +22,8 @@ Pin symbolic HEAD in approvals and undo history. Use literal path arguments and 
 
 Run `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features custom-protocol` and run `npm run build` and `npm test` from the desktop directory. All 16 native and seven browser tests passed locally. Browser fixtures cannot qualify the OS WebView matrix or a live network.
 
+The [first Windows run](https://github.com/mehdiqor/Arlott/actions/runs/52599443926/job/162761231640) failed when Git initialized fixture configuration. Use compatible paths for the global configuration and checkout, as in [D06](../ROADMAP.md#discoveries-and-scope-changes). The LFS view now uses filter attributes or a bounded pointer with an object ID and size. A version header alone is insufficient. Test fixtures also use the native submodule state `revision-mismatch`.
+
 ## Revisit when
 
 Recheck these guards for T37 and repeat native qualification on all T30 targets. File metadata checks alone cannot exclude concurrent path replacement by another process.

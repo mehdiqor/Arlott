@@ -3060,7 +3060,8 @@ fn decode_line(bytes: &[u8], context: &'static str) -> Result<String, HookError>
 }
 
 fn path_to_string(path: &Path) -> Result<String, HookError> {
-    path.to_str()
+    dunce::simplified(path)
+        .to_str()
         .map(|value| value.replace('\\', "/"))
         .ok_or(HookError::NonUtf8)
 }
@@ -3073,7 +3074,7 @@ fn paths_equivalent(left: &Path, right: &Path) -> bool {
 }
 
 fn normalize_for_comparison(path: &Path) -> String {
-    let value = path.to_string_lossy().replace('\\', "/");
+    let value = dunce::simplified(path).to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
     {
         value.to_lowercase()

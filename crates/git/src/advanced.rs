@@ -66,22 +66,7 @@ impl Git {
             .command(worktree, &["lfs", "version"], cancel)
             .await
             .is_ok_and(|output| output.status.success());
-        let changes = self.working_changes(location, cancel).await?;
-        let mut paths: Vec<String> = changes
-            .staged
-            .iter()
-            .chain(&changes.unstaged)
-            .map(|entry| entry.path.clone())
-            .chain(changes.untracked.iter().cloned())
-            .chain(changes.conflicted.iter().cloned())
-            .collect();
-        paths.extend(self.lfs_related_tracked_paths(worktree, cancel).await?);
-        paths.sort();
-        paths.dedup();
-        let files = paths
-            .into_iter()
-            .map(|path| classify_lfs_file(worktree, path))
-            .collect();
+        let files = self.lfs_files(worktree, cancel).await?;
         let submodules = self.submodule_views(worktree, cancel).await?;
         let signing = self.signing_status(worktree, cancel).await?;
         Ok(AdvancedView {
@@ -94,12 +79,24 @@ impl Git {
         })
     }
 
-    async fn lfs_related_tracked_paths(
+    async fn lfs_files(
         &self,
         worktree: &Path,
         cancel: &CancellationToken,
-    ) -> Result<Vec<String>, GitError> {
-        let tracked = self.checked(worktree, &["ls-files", "-z"], cancel).await?;
+    ) -> Result<Vec<LfsFile>, GitError> {
+        let tracked = self
+            .checked(
+                worktree,
+                &[
+                    "ls-files",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                ],
+                cancel,
+            )
+            .await?;
         if tracked.is_empty() {
             return Ok(Vec::new());
         }
@@ -121,11 +118,13 @@ impl Git {
                 paths.insert(String::from_utf8_lossy(path).into_owned());
             }
         }
+        let mut candidates = paths.clone();
         let grep = self
             .command(
                 worktree,
                 &[
                     "grep",
+                    "--untracked",
                     "-l",
                     "-z",
                     "-F",
@@ -139,11 +138,15 @@ impl Git {
         if grep.status.success() {
             for path in grep.stdout.split(|byte| *byte == 0) {
                 if !path.is_empty() {
-                    paths.insert(String::from_utf8_lossy(path).into_owned());
+                    candidates.insert(String::from_utf8_lossy(path).into_owned());
                 }
             }
         }
-        Ok(paths.into_iter().collect())
+        Ok(candidates
+            .into_iter()
+            .map(|path| classify_lfs_file(worktree, path))
+            .filter(|file| file.kind == "pointer" || paths.contains(&file.path))
+            .collect())
     }
 
     pub async fn submodule_signature(
@@ -336,7 +339,9 @@ pub fn classify_lfs_file(worktree: &Path, path: String) -> LfsFile {
     let mut buffer = Vec::new();
     let _ = file.take(MAX_POINTER_BYTES).read_to_end(&mut buffer);
     let text = String::from_utf8_lossy(&buffer);
-    if text.starts_with(LFS_POINTER_PREFIX) {
+    if size.is_some_and(|len| len <= MAX_POINTER_BYTES)
+        && text.lines().next() == Some(LFS_POINTER_PREFIX)
+    {
         let oid = text.lines().find_map(|line| {
             line.strip_prefix("oid sha256:")
                 .filter(|oid| oid.len() == 64 && oid.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -346,12 +351,14 @@ pub fn classify_lfs_file(worktree: &Path, path: String) -> LfsFile {
             line.strip_prefix("size ")
                 .and_then(|value| value.parse().ok())
         });
-        return LfsFile {
-            path,
-            kind: "pointer".to_owned(),
-            oid,
-            size,
-        };
+        if oid.is_some() && size.is_some() {
+            return LfsFile {
+                path,
+                kind: "pointer".to_owned(),
+                oid,
+                size,
+            };
+        }
     }
     LfsFile {
         path,
@@ -384,13 +391,23 @@ mod tests {
     }
 
     #[test]
-    fn does_not_treat_large_text_as_pointer() {
+    fn rejects_header_only_and_oversized_pointers() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let content = format!("{LFS_POINTER_PREFIX}\nnot a pointer because of a header\n");
         fs::write(directory.path().join("file.txt"), content).expect("write");
         assert_eq!(
             classify_lfs_file(directory.path(), "file.txt".into()).kind,
-            "pointer"
+            "content"
+        );
+        let oversized = format!(
+            "{LFS_POINTER_PREFIX}\noid sha256:{}\nsize 12\n{}",
+            "a".repeat(64),
+            "x".repeat(1024)
+        );
+        fs::write(directory.path().join("file.txt"), oversized).unwrap();
+        assert_eq!(
+            classify_lfs_file(directory.path(), "file.txt".into()).kind,
+            "content"
         );
     }
 }

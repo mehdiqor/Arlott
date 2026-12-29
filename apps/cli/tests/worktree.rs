@@ -1030,6 +1030,82 @@ exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
 }
 
 #[test]
+fn sync_preserves_ignored_files_even_when_upstream_tracks_them() {
+    for strategy in ["fast-forward-only", "rebase"] {
+        let fixture = Fixture::new();
+        let base = fixture.commit_file("base.txt", "base\n");
+        fixture.git_ok(&["switch", "-c", "develop"]);
+        fixture.commit_file("local.txt", "upstream\n");
+        fixture.git_ok(&["switch", "-c", "feature/local", &base]);
+        fs::create_dir_all(fixture.repository.join(".git/info")).unwrap();
+        fs::write(fixture.repository.join(".git/info/exclude"), "local.txt\n").unwrap();
+        fs::write(fixture.repository.join("local.txt"), "private\n").unwrap();
+        let config = fixture.base.join("gitflow.yaml");
+        fs::write(&config, "version: 1\nworkflow: {profile: gitflow}\n").unwrap();
+        let mut args = vec![
+            "--json",
+            "workflow",
+            "sync",
+            "--config",
+            path_str(&config),
+            "--source",
+            "develop",
+            "--strategy",
+            strategy,
+        ];
+        let preview = json(&fixture.arlott(&args), 0);
+        args.extend([
+            "--approve",
+            preview["data"]["bindingDigest"].as_str().unwrap(),
+        ]);
+        json(&fixture.arlott(&args), 6);
+        assert_eq!(fixture.ref_tip("feature/local"), base);
+        assert_eq!(
+            fs::read_to_string(fixture.repository.join("local.txt")).unwrap(),
+            "private\n"
+        );
+    }
+}
+
+#[test]
+fn workflow_commit_preserves_pending_cherry_pick() {
+    let fixture = Fixture::new();
+    let base = fixture.commit_file("file", "base\n");
+    fixture.git_ok(&["switch", "-c", "develop"]);
+    let incoming = fixture.commit_file("file", "incoming\n");
+    fixture.git_ok(&["switch", "-c", "feature/local", &base]);
+    let tip = fixture.commit_file("file", "current\n");
+    assert!(
+        !fixture
+            .git_output(&fixture.repository, &["cherry-pick", &incoming])
+            .status
+            .success()
+    );
+    fs::write(fixture.repository.join("file"), "resolved\n").unwrap();
+    fixture.git_ok(&["add", "file"]);
+    let config = fixture.base.join("gitflow.yaml");
+    fs::write(&config, "version: 1\nworkflow: {profile: gitflow}\n").unwrap();
+    let mut args = vec![
+        "--json",
+        "workflow",
+        "commit",
+        "--config",
+        path_str(&config),
+        "--message",
+        "fix: unrelated",
+    ];
+    let preview = json(&fixture.arlott(&args), 0);
+    args.extend([
+        "--approve",
+        preview["data"]["bindingDigest"].as_str().unwrap(),
+    ]);
+    json(&fixture.arlott(&args), 6);
+    assert_eq!(fixture.ref_tip("feature/local"), tip);
+    assert_eq!(fixture.git_ok(&["rev-parse", "CHERRY_PICK_HEAD"]), incoming);
+    assert_eq!(fixture.git_ok(&["show", ":file"]), "resolved");
+}
+
+#[test]
 fn workflow_commit_and_sync_apply_only_the_approved_strategy_and_refs() {
     let fixture = Fixture::new();
     let base = fixture.commit_file("base.txt", "base\n");
@@ -1077,6 +1153,16 @@ fn workflow_commit_and_sync_apply_only_the_approved_strategy_and_refs() {
         "--approve",
         preview["bindingDigest"].as_str().expect("commit digest"),
     ]);
+    fs::write(fixture.repository.join("staged.txt"), "replacement\n").unwrap();
+    fixture.git_ok(&["add", "staged.txt"]);
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "workflow.approval_changed"
+    );
+    assert_eq!(fixture.ref_map(), before);
+    assert!(!db.exists());
+    fs::write(fixture.repository.join("staged.txt"), "staged\n").unwrap();
+    fixture.git_ok(&["add", "staged.txt"]);
     let applied = json(&fixture.arlott(&approve), 0)["data"].clone();
     assert_eq!(applied["preview"], false);
     let commit_tip = fixture.ref_tip("feature/commit");
@@ -1261,6 +1347,8 @@ fn workflow_commit_and_sync_apply_only_the_approved_strategy_and_refs() {
     );
 
     fixture.git_ok(&["checkout", "feature/rebase"]);
+    fixture.git_ok(&["branch", "same-tip"]);
+    fixture.git_ok(&["config", "rebase.updateRefs", "true"]);
     let rebase_case = [
         "--json",
         "workflow",
@@ -1498,7 +1586,7 @@ fn workflow_finish_applies_explicit_merge_squash_and_rebase_to_the_target_checko
                 .status,
             StepStatus::Applied
         );
-        assert_eq!(store.worktree(operation).is_ok(), true);
+        assert!(store.worktree(operation).is_ok());
     }
     assert_eq!(
         json(&fixture.arlott_in(&one, &approve), 0)["data"]["preview"],

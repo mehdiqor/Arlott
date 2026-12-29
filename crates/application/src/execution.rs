@@ -152,6 +152,8 @@ pub struct ExecutionStep {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_digest: Option<String>,
     pub operation_id: String,
     pub repository_id: String,
     pub action: String,
@@ -169,6 +171,12 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
+    /// Include the observed index before binding a workflow attempt.
+    pub fn pin_index(&mut self, digest: String) {
+        self.plan_digest = digest_fields(["arlott-index-v1", &self.plan_digest, &digest]);
+        self.index_digest = Some(digest);
+    }
+
     pub fn from_workflow(
         operation_id: &str,
         repository_id: &str,
@@ -329,7 +337,7 @@ impl ExecutionPlan {
             if step
                 .depends_on
                 .iter()
-                .any(|dependency| !seen.contains(dependency))
+                .any(|dependency| dependency == &step.id || !seen.contains(dependency))
             {
                 return Err(ExecutionError::InvalidPlan(
                     "step dependencies must name earlier steps",
@@ -403,6 +411,7 @@ impl ExecutionPlan {
             worktree: worktree.to_owned(),
             policy_digest: policy_digest.to_owned(),
             plan_digest,
+            index_digest: None,
             binding_digest,
             expected_refs,
             steps: normalized,

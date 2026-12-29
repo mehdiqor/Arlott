@@ -2,7 +2,7 @@
 
 **Status** · Verified locally on Windows x64 (local foundation) and macOS ARM64 (local, per-worktree and global suite/CLI); T12 partial
 
-**Reviewed** · 2026-12-26
+**Reviewed** · 2026-12-29
 
 **Area and references** · Git adapter, R10, T12, T13, L04, [hooks design](../HOOKS.md), [requirements](../REQUIREMENTS.md), [implementation backlog](../IMPLEMENTATION-PLAN.md)
 
@@ -51,6 +51,8 @@ A repeat install verifies the state schema, exact local, worktree or global sett
 Without recorded ownership and live verification, a later user change could be overwritten or an unrelated local hooks path removed. Without effective-path verification, a worktree-scope `core.hooksPath` would silently defeat the local setting. Without atomic writes, repair rollback and plan freshness, a failed install or repair could leave a partial dispatcher or overwrite a newer edit.
 
 This is a partial T12 implementation and T12 remains open. The CLI exposes `hooks install/uninstall/status/doctor/repair` for repository-local, per-worktree and user-global scope, requires explicit `--chain` manager consent, `--worktree` for checkout-local configuration and `--global --consent-global` for global installation, reports hook findings in the stable JSON envelope and applies repairs only for the previewed digest; workflow and automation wiring is still pending. An existing unowned worktree-scope override is refused by local installation, while owned worktree installation requires `extensions.worktreeConfig=true` and chains the prior effective hooks directory. Crash injection between each write and configuration change and Linux runs remain pending. Hook task graphs, normalizing forwarded arguments, pre-push stdin spooling and recursion guards belong to T13. The local foundation passed native Windows x64 fixtures, the current 16-test adapter suite passed macOS ARM64 fixtures, and the seven-test CLI suite passed macOS ARM64 with real Git hook execution.
+
+The [Windows CLI failures](https://github.com/mehdiqor/Arlott/actions/runs/51979286866/job/160711775240) involved verbatim paths passed to Git for global configuration and linked worktrees. Simplify representable paths at the Git boundary and in fixture configuration. Both hook suites passed locally on macOS. Confirm D06 on Windows before closing it.
 
 ## Revisit when
 

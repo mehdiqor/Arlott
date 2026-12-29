@@ -1,6 +1,6 @@
 # Execute local workflow effects with pinned refs and recoverable conflicts
 
-**Status** · Verified locally on Windows x64
+**Status** · Verified locally on Windows x64 with regression checks on macOS ARM64
 
 **Reviewed** · 2026-12-29
 
@@ -22,6 +22,14 @@ The real-Git CLI fixtures in [apps/cli/tests/worktree.rs](../../apps/cli/tests/w
 - Sync conflicts for explicit merge-commit and rebase stop in the current checkout with exit 6, leave the pinned merge or rebase state in place, do not move any ref on an unresolved retry and resume only after staged manual resolution with the same approval. Only the current branch ref changes.
 
 The execution fixtures in [crates/storage/tests/execution.rs](../../crates/storage/tests/execution.rs) prove that operation plans are immutable once stored and that a conflict step reopens once, clearing conflict evidence while keeping the other applied steps. `cargo test -p arlott --test worktree --all-features --locked` and `cargo test -p arlott-storage --test execution --all-features --locked` pass locally. Hosted Linux/macOS and full workspace runs are still pending for this change.
+
+### Approval and checkout regressions
+
+On macOS ARM64 the earlier CLI accepted a restaged replacement under the same approval, consumed an unrelated resolved cherry-pick, moved a same-tip sibling under `rebase.updateRefs=true` and overwrote an ignored file during sync. The [worktree regressions](../../apps/cli/tests/worktree.rs) exercise these cases with disposable repositories. Run `cargo test --locked -p arlott --test worktree` and expect all eleven cases to pass.
+
+Bind the digest of the NUL-delimited index entries to the attempt before preview. This includes modes, stages, object IDs and paths without writing a tree during preview. Recheck at preparation and compare the tree again before committing. A saved receipt remains replayable. An older unprepared commit without an index digest needs a fresh preview.
+
+Reject foreign sequencer state, disable automatic updates to other refs, tell Git merges to preserve ignored files and check upstream tree collisions before sync and rebase. Git status alone omits ignored paths. The checks cannot exclude an external process racing the final Git command.
 
 ## Decision and rationale
 

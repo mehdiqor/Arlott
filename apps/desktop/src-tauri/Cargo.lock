@@ -72,6 +72,7 @@ dependencies = [
  "arlott-domain",
  "arlott-git",
  "arlott-storage",
+ "dunce",
  "serde",
  "serde_json",
  "tauri",

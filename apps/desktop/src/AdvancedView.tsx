@@ -5,7 +5,7 @@ import { workflowsBridge, type AdvancedView as AdvancedData } from "./workflowsB
 
 const stateLabels: Record<string, string> = {
   clean: "Matches recorded revision",
-  modified: "Checked out revision differs from recorded",
+  "revision-mismatch": "Checked out revision differs from recorded",
   uninitialized: "Not initialized",
   missing: "Not checked out",
   dirty: "Submodule has local changes",

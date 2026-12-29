@@ -120,6 +120,94 @@ impl Git {
             .collect()
     }
 
+    // Rebase may check out the upstream tree before replaying local commits.
+    async fn guard_ignored_paths(
+        &self,
+        worktree: &Path,
+        upstream: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let ignored = self
+            .checked(
+                worktree,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                ],
+                cancel,
+            )
+            .await?;
+        if ignored.is_empty() {
+            return Ok(());
+        }
+        let tree = self
+            .checked(
+                worktree,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    upstream,
+                ],
+                cancel,
+            )
+            .await?;
+        let entries: std::collections::BTreeSet<_> = tree
+            .split(|b| *b == 0)
+            .filter(|name| !name.is_empty())
+            .collect();
+        for path in ignored.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+            if entries.contains(path)
+                || path
+                    .iter()
+                    .enumerate()
+                    .any(|(i, b)| *b == b'/' && entries.contains(&path[..i]))
+            {
+                return Err(GitError::Changed);
+            }
+            let mut prefix = path.to_vec();
+            prefix.push(b'/');
+            if entries
+                .range::<[u8], _>((
+                    std::ops::Bound::Included(prefix.as_slice()),
+                    std::ops::Bound::Unbounded,
+                ))
+                .next()
+                .is_some_and(|p| p.starts_with(&prefix))
+            {
+                return Err(GitError::Changed);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn index_digest(
+        &self,
+        worktree: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        use sha2::{Digest, Sha256};
+        let raw = self
+            .checked(
+                worktree,
+                &["-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"],
+                cancel,
+            )
+            .await?;
+        Ok(Sha256::digest(raw)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
+    }
+
     pub async fn staged_paths(
         &self,
         location: &RepositoryLocation,

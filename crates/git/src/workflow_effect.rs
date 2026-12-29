@@ -120,6 +120,8 @@ impl GitWorkflowEffects {
             OsString::from(format!("core.hooksPath={}", disabled_hooks())),
             OsString::from("-c"),
             OsString::from("core.fsmonitor=false"),
+            OsString::from("-c"),
+            OsString::from("rebase.updateRefs=false"),
         ];
         owned.extend(args.iter().cloned());
         let args: Vec<&OsStr> = owned.iter().map(OsString::as_os_str).collect();
@@ -162,10 +164,16 @@ impl GitWorkflowEffects {
         cwd: &std::path::Path,
         state: &RepositoryState,
     ) -> Result<GitFlags, EffectError> {
+        if ["CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"]
+            .iter()
+            .any(|marker| state.git_dir.join(marker).exists())
+        {
+            return Err(EffectError::Conflict);
+        }
         let unmerged = self
             .run_raw_in(cwd, &args(&["ls-files", "--unmerged", "-z"]), &[])
             .await?
-            .stdout;
+            .checked()?;
         Ok(GitFlags {
             unmerged: !unmerged.is_empty(),
             merge_head: state.git_dir.join("MERGE_HEAD").exists(),
@@ -506,7 +514,18 @@ impl GitWorkflowEffects {
         let target = step.branch.clone();
         let expected_before = plan.expected_refs.get(&step.branch).cloned().flatten();
         let intended_after = match step.effect.as_str() {
-            "commit" => Some(self.write_tree().await?),
+            "commit" => {
+                let tree = self.write_tree().await?;
+                let index = self
+                    .git
+                    .index_digest(&self.path, &self.cancel)
+                    .await
+                    .map_err(read_error)?;
+                if plan.index_digest.as_ref() != Some(&index) {
+                    return Err(EffectError::Conflict);
+                }
+                Some(tree)
+            }
             "sync" | "merge" | "verify-landing" => {
                 plan.expected_refs.get(&plan.source).cloned().flatten()
             }
@@ -1266,11 +1285,22 @@ impl GitWorkflowEffects {
         if strategy == FAST_FORWARD && !self.is_ancestor(old, source_pin).await? {
             return Err(EffectError::Conflict);
         }
+        self.git
+            .guard_ignored_paths(&self.path, source_pin, &self.cancel)
+            .await
+            .map_err(read_error)?;
         match strategy {
             FAST_FORWARD => {
                 let output = self
                     .run_raw(
-                        &args(&["merge", "--ff-only", "--no-verify", "--no-stat", source_pin]),
+                        &args(&[
+                            "merge",
+                            "--no-overwrite-ignore",
+                            "--ff-only",
+                            "--no-verify",
+                            "--no-stat",
+                            source_pin,
+                        ]),
                         &[],
                     )
                     .await
@@ -1285,6 +1315,7 @@ impl GitWorkflowEffects {
                     .run_raw(
                         &args(&[
                             "merge",
+                            "--no-overwrite-ignore",
                             "--no-ff",
                             "--no-verify",
                             "--no-edit",
@@ -1304,7 +1335,14 @@ impl GitWorkflowEffects {
             SQUASH => {
                 let output = self
                     .run_raw(
-                        &args(&["merge", "--squash", "--no-verify", "--no-stat", source_pin]),
+                        &args(&[
+                            "merge",
+                            "--no-overwrite-ignore",
+                            "--squash",
+                            "--no-verify",
+                            "--no-stat",
+                            source_pin,
+                        ]),
                         &[],
                     )
                     .await
@@ -1408,6 +1446,10 @@ impl GitWorkflowEffects {
                 {
                     return Err(EffectError::Conflict);
                 }
+                self.git
+                    .guard_ignored_paths(&self.path, old, &self.cancel)
+                    .await
+                    .map_err(read_error)?;
                 let output = self
                     .run_raw(&args(&["rebase", "--no-verify", "-q", old]), &editor)
                     .await
@@ -1584,6 +1626,7 @@ impl GitWorkflowEffects {
                 &checkout.path,
                 &args(&[
                     "merge",
+                    "--no-overwrite-ignore",
                     "--no-ff",
                     "--no-verify",
                     "--no-edit",

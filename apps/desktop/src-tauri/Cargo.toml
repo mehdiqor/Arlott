@@ -13,6 +13,7 @@ resolver = "3"
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
+dunce = "1"
 arlott-application = { path = "../../../crates/application" }
 arlott-domain = { path = "../../../crates/domain" }
 arlott-git = { path = "../../../crates/git" }

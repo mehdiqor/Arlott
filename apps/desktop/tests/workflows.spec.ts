@@ -16,11 +16,11 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
     testWindow.workflowCalls = calls;
 
     const state = {
-      staged: [{ path: "staged.txt", status: "M" }],
+      staged: [{ path: "staged.txt", status: "modified" }],
       unstaged: [
-        { path: "src/app.ts", status: "M" },
-        { path: "binary.bin", status: "M" },
-        { path: "large.txt", status: "M" },
+        { path: "src/app.ts", status: "modified" },
+        { path: "binary.bin", status: "modified" },
+        { path: "large.txt", status: "modified" },
       ],
       untracked: ["new.txt"],
       conflicted: [...(options.conflicted ?? [])],
@@ -194,12 +194,12 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
                 if (args.unstage) {
                   state.staged = removeFrom(state.staged, path);
                   if (!state.unstaged.some((entry) => entry.path === path)) {
-                    state.unstaged = [...state.unstaged, { path, status: "M" }];
+                    state.unstaged = [...state.unstaged, { path, status: "modified" }];
                   }
                 } else {
                   state.unstaged = removeFrom(state.unstaged, path);
                   if (!state.staged.some((entry) => entry.path === path)) {
-                    state.staged = [...state.staged, { path, status: "M" }];
+                    state.staged = [...state.staged, { path, status: "modified" }];
                   }
                 }
                 return state.operation;
@@ -215,7 +215,7 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
                   state.unstaged = removeFrom(state.unstaged, path);
                   state.untracked = state.untracked.filter((entry) => entry !== path);
                   if (!state.staged.some((entry) => entry.path === path)) {
-                    state.staged = [...state.staged, { path, status: "A" }];
+                    state.staged = [...state.staged, { path, status: "added" }];
                   }
                 }
                 return state.operation;
@@ -365,7 +365,7 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
                 ],
               },
               submodules: [{
-                path: "modules/lib", recorded: id(40), checkedOut: id(41), state: "modified", dirty: true,
+                path: "modules/lib", recorded: id(40), checkedOut: id(41), state: "revision-mismatch", dirty: true,
               }],
               signing: { configured: true, signCommit: true, format: "ssh", key: "ssh-ed25519 AAAA" },
             };

@@ -52,9 +52,9 @@ impl Context {
         let cancel = binding.cancellation.clone();
         let location = binding.location.clone();
         let worktree = location.worktree.clone().ok_or(BridgeError::InvalidInput)?;
-        let worktree = fs::canonicalize(&worktree).unwrap_or(worktree);
-        let common =
-            fs::canonicalize(&location.common_dir).unwrap_or_else(|_| location.common_dir.clone());
+        let worktree = dunce::canonicalize(&worktree).unwrap_or(worktree);
+        let common = dunce::canonicalize(&location.common_dir)
+            .unwrap_or_else(|_| location.common_dir.clone());
         let common_text = common.to_str().ok_or(BridgeError::InvalidInput)?.to_owned();
         let worktree_text = worktree
             .to_str()
@@ -1995,7 +1995,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let temp = tempfile::tempdir().expect("temporary directory");
-            let root = fs::canonicalize(temp.path()).expect("canonical temporary directory");
+            let root = dunce::canonicalize(temp.path()).expect("canonical temporary directory");
             let repo = root.join("repo");
             fs::create_dir(&repo).expect("repository directory");
             let state = root.join("state");
@@ -3110,6 +3110,13 @@ mod tests {
             .advanced_view(&ctx.location, &ctx.cancel)
             .await
             .expect("advanced view");
+        assert!(
+            advanced
+                .lfs
+                .files
+                .iter()
+                .all(|file| file.path.ends_with(".bin"))
+        );
         let asset = advanced
             .lfs
             .files
