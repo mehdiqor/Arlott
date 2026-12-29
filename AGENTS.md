@@ -33,3 +33,11 @@ When a decision, design rationale, non-obvious constraint, gotcha, failure, work
 - Write repository documentation in English. Use relative Markdown links. Avoid unrelated formatting changes, generated archives and trailing newlines in edited files.
 - Follow [the test plan](Docs/TESTING.md). Use disposable repositories for Git tests. Run applicable formatting, build, lint and focused regression checks when their toolchains exist. For documentation verify relative links, task dependencies, totals and staged whitespace. Report missing checks honestly.
 - Keep commits focused and use `type(scope): description`. Commit or push only when requested. Never force-push shared history. Report what changed, verification, blockers and the next step.
+
+## Context Management
+
+- Delegate extensive repository analysis to @analyzer.
+- Avoid loading large files directly into the primary context.
+- Request concise findings with file and line references.
+- Use analyzer results for implementation decisions.
+- Keep implementation and final decisions in the primary agent.
