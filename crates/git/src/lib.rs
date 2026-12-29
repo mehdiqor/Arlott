@@ -7,6 +7,7 @@ mod hooks;
 mod process;
 mod release;
 mod snapshot;
+pub mod workflow_effect;
 mod worktree;
 pub mod worktree_effect;
 
@@ -147,6 +148,30 @@ impl Git {
             .strip_suffix(b"\0")
             .ok_or(GitError::InvalidOutput("staged path terminator"))?;
         Ok(paths.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
+    }
+
+    /// Report whether the checkout has staged, unstaged or untracked changes.
+    pub async fn repository_dirty(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let output = self
+            .checked(
+                cwd,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--ignore-submodules=none",
+                ],
+                cancel,
+            )
+            .await?;
+        Ok(!output.is_empty())
     }
 
     pub async fn discover(

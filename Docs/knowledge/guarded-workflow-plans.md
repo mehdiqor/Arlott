@@ -22,4 +22,4 @@ Run `cargo test --workspace --all-features --locked`. Confirm the four built-in 
 
 ## Revisit when
 
-Use the same planned effects and pinned refs in T11 and T15. Test conditional compensation and refresh guards after interrupts or provider changes.
+T15 now consumes these plans for local commit, sync, finish and back-merge effects with protected-target checks, selected strategies and post-finish pins; see [local workflow effects](local-workflow-effects.md). Refresh guards and conditional compensation still need provider changes and user-edited targets after interrupts.

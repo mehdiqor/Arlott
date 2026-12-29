@@ -612,6 +612,81 @@ impl Storage {
         Ok(record)
     }
 
+    pub fn reopen_conflict_step(
+        &mut self,
+        operation_id: &str,
+        step_id: &str,
+        updated_at: i64,
+    ) -> Result<StepRecord, StorageError> {
+        self.ensure_current()?;
+        require_text(operation_id, "operation_id")?;
+        require_text(step_id, "step_id")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE steps
+             SET status = 'pending', evidence = NULL, updated_at = ?1
+             WHERE operation_id = ?2 AND step_id = ?3 AND status = 'conflict'",
+            params![updated_at, operation_id, step_id],
+        )?;
+        if changed != 1 {
+            return Err(StorageError::InvalidInput("step status"));
+        }
+        let record = load_step(&transaction, operation_id, step_id)?.ok_or_else(|| {
+            StorageError::NotFound {
+                operation_id: operation_id.to_owned(),
+            }
+        })?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    pub fn save_operation_plan(
+        &mut self,
+        operation_id: &str,
+        plan: &str,
+    ) -> Result<(), StorageError> {
+        self.ensure_current()?;
+        require_text(operation_id, "operation_id")?;
+        require_text(plan, "plan")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = transaction
+            .query_row(
+                "SELECT plan FROM operation_plans WHERE operation_id = ?1",
+                [operation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            if existing != plan {
+                return Err(StorageError::InvalidInput("operation plan"));
+            }
+            return Ok(());
+        }
+        transaction.execute(
+            "INSERT INTO operation_plans (operation_id, plan) VALUES (?1, ?2)",
+            params![operation_id, plan],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn operation_plan(&self, operation_id: &str) -> Result<Option<String>, StorageError> {
+        self.ensure_current()?;
+        require_text(operation_id, "operation_id")?;
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT plan FROM operation_plans WHERE operation_id = ?1",
+                [operation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
     pub fn acquire_reservation(
         &mut self,
         request: &ReservationRequest,
@@ -943,6 +1018,16 @@ impl ExecutionStore for Storage {
 
     fn finish_step(&mut self, result: &StepResultUpdate) -> Result<StepRecord, JournalError> {
         Storage::finish_step(self, result).map_err(JournalError::from)
+    }
+
+    fn reopen_conflict_step(
+        &mut self,
+        operation_id: &str,
+        step_id: &str,
+        updated_at: i64,
+    ) -> Result<StepRecord, JournalError> {
+        Storage::reopen_conflict_step(self, operation_id, step_id, updated_at)
+            .map_err(JournalError::from)
     }
 
     fn finish_worktree_step(

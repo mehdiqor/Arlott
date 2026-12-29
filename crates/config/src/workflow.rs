@@ -3,7 +3,10 @@ use arlott_domain::workflow::{
     Graph, Guard, Matcher, MergePolicy, Mode, Profile, Role, Route, Settings, Step, Strategy,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 impl EffectiveConfig {
     pub fn workflow(&self) -> Result<Graph, ConfigError> {
@@ -81,6 +84,20 @@ impl EffectiveConfig {
                     })
                 })
                 .collect::<Result<_, _>>()?;
+            let follow_up = match raw["followUp"].as_str() {
+                None => None,
+                Some("integration") => Some(arlott_domain::workflow::FollowUp::Integration),
+                Some("activeReleaseOrIntegration") => {
+                    Some(arlott_domain::workflow::FollowUp::ActiveReleaseOrIntegration)
+                }
+                Some(_) => {
+                    return Err(error(
+                        &format!("{path}/followUp"),
+                        "unknown follow-up selector",
+                        "Use integration or activeReleaseOrIntegration.",
+                    ));
+                }
+            };
             routes.push(Route {
                 action: raw["action"].as_str().unwrap_or_default().into(),
                 source: raw["source"].as_str().unwrap_or_default().into(),
@@ -88,7 +105,7 @@ impl EffectiveConfig {
                 guards,
                 steps,
                 merge: None,
-                follow_up: None,
+                follow_up,
             });
         }
         let mut merge = BTreeMap::new();
@@ -134,6 +151,9 @@ impl EffectiveConfig {
             routes,
             merge,
             allow_direct_trunk: workflow["allowDirectTrunk"] == true,
+            protected: strings(&workflow["protected"])
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>(),
         })
         .map_err(|_| {
             error(

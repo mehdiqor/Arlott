@@ -22,6 +22,13 @@
         "allowDirectTrunk": {
           "type": "boolean"
         },
+        "protected": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "production": {
           "type": "string",
           "minLength": 1
@@ -499,6 +506,12 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "followUp": {
+          "enum": [
+            "integration",
+            "activeReleaseOrIntegration"
+          ]
         }
       },
       "additionalProperties": false,

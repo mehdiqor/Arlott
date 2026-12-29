@@ -20,6 +20,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Desktop graph | [Keep commit selection independent of the graph renderer](window-scoped-graph-viewport.md) | Verified on Windows | R19, T35 |
 | Storage | [Make operation revisions atomic in SQLite](sqlite-journal-migrations.md) | Verified locally on Windows | R16, T10, T11, T23 |
 | Execution | [Bind consent and reconcile local effects after interruption](execution-approval-reconciliation.md) | Verified locally on Windows; T11 partial | R09, T11, T15 |
+| Workflow execution | [Execute local workflow effects with pinned refs and recoverable conflicts](local-workflow-effects.md) | Verified locally on Windows | R02, R09, T11, T15 |
 | Worktrees | [Guard worktree creation and cleanup with a registry and path checks](worktree-isolation-registry.md) | Verified on macOS, Linux and native Windows | R14, T14, T15 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
 | Hooks | [Own only the hook dispatcher Arlott installed](owned-hook-dispatcher.md) | Verified locally; CLI, manager detection, per-worktree scope, global consent and repair; T12 partial | R10, T12, T13, L04 |

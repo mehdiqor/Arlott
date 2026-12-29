@@ -1,5 +1,6 @@
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -27,6 +28,9 @@ impl Fixture {
         };
         fixture.git_ok(&["init", "--initial-branch=main", "--template="]);
         fixture.git_ok(&["config", "core.autocrlf", "false"]);
+        fixture.git_ok(&["config", "user.name", "Arlott Fixture"]);
+        fixture.git_ok(&["config", "user.email", "fixture@example.invalid"]);
+        fixture.git_ok(&["config", "commit.gpgSign", "false"]);
         fixture
     }
 
@@ -99,6 +103,41 @@ impl Fixture {
     fn arlott(&self, args: &[&str]) -> Output {
         self.arlott_in(&self.repository, args)
     }
+
+    fn ref_map(&self) -> BTreeMap<String, String> {
+        let text = self.git_ok(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/tags",
+        ]);
+        text.lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let (name, id) = line.split_once(' ').expect("ref line");
+                (name.to_owned(), id.to_owned())
+            })
+            .collect()
+    }
+
+    fn ref_tip(&self, branch: &str) -> String {
+        self.git_ok(&["rev-parse", &format!("refs/heads/{branch}")])
+    }
+}
+
+fn changed_refs(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut changed: Vec<String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .cloned()
+        .collect();
+    changed.sort();
+    changed.dedup();
+    changed
 }
 
 fn contents(output: &[u8]) -> &str {
@@ -988,4 +1027,1004 @@ exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
             .status,
         StepStatus::Applied
     );
+}
+
+#[test]
+fn workflow_commit_and_sync_apply_only_the_approved_strategy_and_refs() {
+    let fixture = Fixture::new();
+    let base = fixture.commit_file("base.txt", "base\n");
+    fixture.git_ok(&["branch", "develop", &base]);
+    let config = fixture.base.join("gitflow.yaml");
+    fs::write(&config, "version: 1\nworkflow: {profile: gitflow}\n").expect("workflow config");
+    let cfg = path_str(&config);
+    let db = fixture.base.join("state").join("operations.sqlite3");
+
+    fixture.git_ok(&["checkout", "-b", "feature/commit", &base]);
+    fs::write(fixture.repository.join("staged.txt"), "staged\n").expect("staged file");
+    fixture.git_ok(&["add", "staged.txt"]);
+    fs::write(fixture.repository.join("base.txt"), "unstaged edit\n").expect("unstaged edit");
+    fs::write(fixture.repository.join("untracked.txt"), "untracked\n").expect("untracked file");
+    let before = fixture.ref_map();
+    let commit_args = [
+        "--json",
+        "workflow",
+        "commit",
+        "--config",
+        cfg,
+        "--message",
+        "feat: fixture staged change",
+    ];
+    let preview = json(&fixture.arlott(&commit_args), 0)["data"].clone();
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["action"], "commit");
+    assert_eq!(preview["source"], "feature/commit");
+    assert_eq!(preview["target"], "feature/commit");
+    assert_eq!(preview["steps"][0]["action"], "commit");
+    assert!(!db.exists());
+    assert_eq!(fixture.ref_map(), before);
+
+    let mut wrong = commit_args.to_vec();
+    wrong.extend(["--approve", "changed"]);
+    assert_eq!(
+        json(&fixture.arlott(&wrong), 6)["diagnostics"][0]["key"],
+        "workflow.approval_changed"
+    );
+    assert!(!db.exists());
+    assert_eq!(fixture.ref_map(), before);
+
+    let mut approve = commit_args.to_vec();
+    approve.extend([
+        "--approve",
+        preview["bindingDigest"].as_str().expect("commit digest"),
+    ]);
+    let applied = json(&fixture.arlott(&approve), 0)["data"].clone();
+    assert_eq!(applied["preview"], false);
+    let commit_tip = fixture.ref_tip("feature/commit");
+    assert_ne!(commit_tip, base);
+    assert_eq!(fixture.git_ok(&["show", "HEAD:staged.txt"]), "staged");
+    assert_eq!(fixture.git_ok(&["show", "HEAD:base.txt"]), "base");
+    assert_eq!(
+        fs::read_to_string(fixture.repository.join("base.txt")).expect("preserved edit"),
+        "unstaged edit\n"
+    );
+    let status = fixture.git_ok(&["status", "--porcelain=v1", "--untracked-files=all"]);
+    assert!(status.contains(" M base.txt"));
+    assert!(status.contains("?? untracked.txt"));
+    assert!(!status.contains("staged.txt"));
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/commit"]
+    );
+    assert_eq!(fixture.ref_tip("develop"), base);
+
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["preview"], false);
+    assert_eq!(fixture.ref_tip("feature/commit"), commit_tip);
+    assert_eq!(fixture.git_ok(&["rev-list", "--count", "HEAD"]), "2");
+
+    fixture.git_ok(&["checkout", "--", "base.txt"]);
+    fs::remove_file(fixture.repository.join("untracked.txt")).expect("remove fixture file");
+
+    fixture.git_ok(&["checkout", "-b", "feature/merge", &base]);
+    fs::write(fixture.repository.join("merge.txt"), "merge\n").expect("merge input");
+    fixture.git_ok(&["add", "merge.txt"]);
+    fixture.git_ok(&["commit", "-m", "feat: add merge input"]);
+    let merge_old = fixture.ref_tip("feature/merge");
+
+    fixture.git_ok(&["checkout", "-b", "feature/squash", &base]);
+    fs::write(fixture.repository.join("squash.txt"), "squash\n").expect("squash input");
+    fixture.git_ok(&["add", "squash.txt"]);
+    fixture.git_ok(&["commit", "-m", "feat: add squash input"]);
+    let squash_old = fixture.ref_tip("feature/squash");
+
+    fixture.git_ok(&["checkout", "-b", "feature/rebase", &base]);
+    fs::write(fixture.repository.join("rebase.txt"), "rebase\n").expect("rebase input");
+    fixture.git_ok(&["add", "rebase.txt"]);
+    fixture.git_ok(&["commit", "-m", "feat: add rebase input"]);
+    let rebase_old = fixture.ref_tip("feature/rebase");
+
+    fixture.git_ok(&["checkout", "develop"]);
+    fs::write(fixture.repository.join("develop.txt"), "develop\n").expect("develop input");
+    fixture.git_ok(&["add", "develop.txt"]);
+    fixture.git_ok(&["commit", "-m", "feat: advance integration"]);
+    let develop_tip = fixture.ref_tip("develop");
+
+    fixture.git_ok(&["checkout", "-b", "feature/ff", &base]);
+    let ff_args = [
+        "--json", "workflow", "sync", "--config", cfg, "--source", "develop",
+    ];
+    let before = fixture.ref_map();
+    let ff_preview = json(&fixture.arlott(&ff_args), 0)["data"].clone();
+    assert_eq!(ff_preview["preview"], true);
+    assert_eq!(ff_preview["action"], "sync");
+    assert_eq!(ff_preview["source"], "develop");
+    assert_eq!(ff_preview["target"], "feature/ff");
+    assert_eq!(ff_preview["strategy"], "fast-forward-only");
+    assert_eq!(fixture.ref_map(), before);
+    let mut ff_approve = ff_args.to_vec();
+    ff_approve.extend([
+        "--approve",
+        ff_preview["bindingDigest"].as_str().expect("ff digest"),
+    ]);
+    assert_eq!(
+        json(&fixture.arlott(&ff_approve), 0)["data"]["preview"],
+        false
+    );
+    assert_eq!(fixture.ref_tip("feature/ff"), develop_tip);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/ff"]
+    );
+
+    fixture.git_ok(&["checkout", "feature/merge"]);
+    let merge_args = [
+        "--json", "workflow", "sync", "--config", cfg, "--source", "develop",
+    ];
+    let ff_only = json(&fixture.arlott(&merge_args), 0)["data"].clone();
+    let mut rejected = merge_args.to_vec();
+    rejected.extend([
+        "--approve",
+        ff_only["bindingDigest"].as_str().expect("ff-only digest"),
+    ]);
+    let before = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott(&rejected), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_tip("feature/merge"), merge_old);
+    assert_eq!(fixture.ref_map(), before);
+
+    let merge_case = [
+        "--json",
+        "workflow",
+        "sync",
+        "--config",
+        cfg,
+        "--source",
+        "develop",
+        "--strategy",
+        "merge-commit",
+    ];
+    let merge_preview = json(&fixture.arlott(&merge_case), 0)["data"].clone();
+    assert_eq!(merge_preview["strategy"], "merge-commit");
+    let mut merge_approve = merge_case.to_vec();
+    merge_approve.extend([
+        "--approve",
+        merge_preview["bindingDigest"]
+            .as_str()
+            .expect("merge digest"),
+    ]);
+    let before = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott(&merge_approve), 0)["data"]["preview"],
+        false
+    );
+    let merge_tip = fixture.ref_tip("feature/merge");
+    assert_ne!(merge_tip, merge_old);
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &merge_tip]),
+        format!("{merge_tip} {merge_old} {develop_tip}")
+    );
+    assert_eq!(fixture.git_ok(&["show", "HEAD:merge.txt"]), "merge");
+    assert_eq!(fixture.git_ok(&["show", "HEAD:develop.txt"]), "develop");
+    assert_eq!(fixture.git_ok(&["status", "--porcelain"]), "");
+    assert_eq!(fixture.ref_tip("develop"), develop_tip);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/merge"]
+    );
+
+    fixture.git_ok(&["checkout", "feature/squash"]);
+    let squash_case = [
+        "--json",
+        "workflow",
+        "sync",
+        "--config",
+        cfg,
+        "--source",
+        "develop",
+        "--strategy",
+        "squash",
+    ];
+    let squash_preview = json(&fixture.arlott(&squash_case), 0)["data"].clone();
+    assert_eq!(squash_preview["strategy"], "squash");
+    let mut squash_approve = squash_case.to_vec();
+    squash_approve.extend([
+        "--approve",
+        squash_preview["bindingDigest"]
+            .as_str()
+            .expect("squash digest"),
+    ]);
+    let before = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott(&squash_approve), 0)["data"]["preview"],
+        false
+    );
+    let squash_tip = fixture.ref_tip("feature/squash");
+    assert_ne!(squash_tip, squash_old);
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &squash_tip]),
+        format!("{squash_tip} {squash_old}")
+    );
+    assert_eq!(
+        fixture.git_ok(&["log", "-1", "--format=%s", &squash_tip]),
+        "Squash 'develop' into 'feature/squash'"
+    );
+    assert_eq!(fixture.git_ok(&["show", "HEAD:squash.txt"]), "squash");
+    assert_eq!(fixture.git_ok(&["show", "HEAD:develop.txt"]), "develop");
+    assert_eq!(fixture.git_ok(&["status", "--porcelain"]), "");
+    assert!(!fixture.repository.join(".git").join("MERGE_HEAD").exists());
+    assert!(!fixture.repository.join(".git").join("SQUASH_MSG").exists());
+    assert_eq!(fixture.ref_tip("develop"), develop_tip);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/squash"]
+    );
+
+    fixture.git_ok(&["checkout", "feature/rebase"]);
+    let rebase_case = [
+        "--json",
+        "workflow",
+        "sync",
+        "--config",
+        cfg,
+        "--source",
+        "develop",
+        "--strategy",
+        "rebase",
+    ];
+    let rebase_preview = json(&fixture.arlott(&rebase_case), 0)["data"].clone();
+    assert_eq!(rebase_preview["strategy"], "rebase");
+    let mut rebase_approve = rebase_case.to_vec();
+    rebase_approve.extend([
+        "--approve",
+        rebase_preview["bindingDigest"]
+            .as_str()
+            .expect("rebase digest"),
+    ]);
+    let before = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott(&rebase_approve), 0)["data"]["preview"],
+        false
+    );
+    let rebase_tip = fixture.ref_tip("feature/rebase");
+    assert_ne!(rebase_tip, rebase_old);
+    assert_eq!(
+        fixture.git_ok(&["rev-parse", &format!("{rebase_tip}^")]),
+        develop_tip
+    );
+    assert_eq!(fixture.git_ok(&["show", "HEAD:rebase.txt"]), "rebase");
+    assert_eq!(fixture.git_ok(&["show", "HEAD:develop.txt"]), "develop");
+    assert_eq!(fixture.git_ok(&["status", "--porcelain"]), "");
+    assert_eq!(fixture.ref_tip("develop"), develop_tip);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/rebase"]
+    );
+
+    fixture.git_ok(&["checkout", "main"]);
+    let protected = fixture.base.join("protected.yaml");
+    fs::write(
+        &protected,
+        "version: 1\nworkflow:\n  profile: gitflow\n  protected: [main, develop]\n",
+    )
+    .expect("protected config");
+    let protected_cfg = path_str(&protected);
+    let before = fixture.ref_map();
+    let commit_blocked =
+        fixture.arlott(&["--json", "workflow", "commit", "--config", protected_cfg]);
+    assert_eq!(
+        json(&commit_blocked, 4)["diagnostics"][0]["key"],
+        "workflow.protected_target"
+    );
+    fs::write(fixture.repository.join("base.txt"), "dirty\n").expect("dirty protected checkout");
+    let sync_blocked = fixture.arlott(&["--json", "workflow", "sync", "--config", protected_cfg]);
+    assert_eq!(
+        json(&sync_blocked, 4)["diagnostics"][0]["key"],
+        "workflow.protected_target"
+    );
+    fixture.git_ok(&["checkout", "--", "base.txt"]);
+    assert_eq!(fixture.ref_map(), before);
+    fixture.git_ok(&["checkout", "-b", "feature/protected", &base]);
+    let before = fixture.ref_map();
+    let finish_blocked = fixture.arlott(&[
+        "--json",
+        "workflow",
+        "finish",
+        "feature.finish",
+        "--config",
+        protected_cfg,
+    ]);
+    assert_eq!(
+        json(&finish_blocked, 4)["diagnostics"][0]["key"],
+        "workflow.protected_target"
+    );
+    let unknown = fixture.arlott(&[
+        "--json",
+        "workflow",
+        "sync",
+        "--config",
+        protected_cfg,
+        "--strategy",
+        "octopus",
+    ]);
+    assert_eq!(
+        json(&unknown, 2)["diagnostics"][0]["key"],
+        "invocation.invalid"
+    );
+    assert_eq!(fixture.ref_map(), before);
+}
+
+#[test]
+fn workflow_finish_applies_explicit_merge_squash_and_rebase_to_the_target_checkout() {
+    use arlott_application::{execution::StepStatus, git::ObjectId};
+    use arlott_domain::operation::OperationState;
+    use arlott_storage::Storage;
+
+    let fixture = Fixture::new();
+    let base = fixture.commit_file("base.txt", "base\n");
+    fixture.git_ok(&["branch", "develop", &base]);
+    let config = fixture.base.join("custom.yaml");
+    fs::write(
+        &config,
+        "version: 1\nworkflow:\n  profile: custom\n  roles:\n    production: {name: main}\n    development: {name: develop}\n    feature: {prefix: \"feature/\"}\n  transitions:\n    - action: feature.finish\n      source: feature\n      destination: production\n      guards: [clean-index]\n      steps: [merge, verify-landing]\nmerge:\n  feature.finish:\n    target: main\n    mode: local\n    strategy: no-fast-forward\n",
+    )
+    .expect("custom workflow config");
+    let cfg = path_str(&config);
+    let db = fixture.base.join("state").join("operations.sqlite3");
+    let features = fixture.base.join("features");
+    fs::create_dir(&features).expect("feature root");
+
+    let one = features.join("one");
+    fixture.git_ok(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature/one",
+        path_str(&one),
+        "main",
+    ]);
+    fs::write(one.join("feature-one.txt"), "one\n").expect("feature one file");
+    fixture.git_ok_in(&one, &["add", "feature-one.txt"]);
+    fixture.git_ok_in(&one, &["commit", "-m", "feat: add one"]);
+    let tip_one = fixture.git_ok_in(&one, &["rev-parse", "HEAD"]);
+    fs::write(fixture.repository.join("target-notes.txt"), "keep\n").expect("target untracked");
+
+    let finish = [
+        "--json",
+        "workflow",
+        "finish",
+        "feature.finish",
+        "--config",
+        cfg,
+    ];
+    let before = fixture.ref_map();
+    let preview = json(&fixture.arlott_in(&one, &finish), 0)["data"].clone();
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["action"], "feature.finish");
+    assert_eq!(preview["source"], "feature/one");
+    assert_eq!(preview["target"], "main");
+    assert_eq!(preview["strategy"], "no-fast-forward");
+    assert_eq!(preview["protectedTargets"], serde_json::json!([]));
+    assert_eq!(preview["steps"].as_array().map(Vec::len), Some(2));
+    assert_eq!(preview["steps"][0]["id"], "1-merge");
+    assert_eq!(preview["steps"][0]["action"], "merge");
+    assert_eq!(preview["steps"][0]["branch"], "main");
+    assert_eq!(preview["steps"][0]["strategy"], "no-fast-forward");
+    assert_eq!(preview["steps"][1]["action"], "verify-landing");
+    assert!(!db.exists());
+    assert_eq!(fixture.ref_map(), before);
+
+    let mut wrong = finish.to_vec();
+    wrong.extend(["--approve", "changed"]);
+    assert_eq!(
+        json(&fixture.arlott_in(&one, &wrong), 6)["diagnostics"][0]["key"],
+        "workflow.approval_changed"
+    );
+    assert!(!db.exists());
+    assert_eq!(fixture.ref_map(), before);
+
+    let operation = preview["operationId"].as_str().expect("finish operation");
+    let digest = preview["bindingDigest"].as_str().expect("finish digest");
+    let mut approve = finish.to_vec();
+    approve.extend(["--approve", digest]);
+    assert_eq!(
+        json(&fixture.arlott_in(&one, &approve), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_tip("main"), base);
+    assert_eq!(
+        fs::read_to_string(fixture.repository.join("target-notes.txt"))
+            .expect("preserved untracked target file"),
+        "keep\n"
+    );
+    {
+        let store = Storage::open_read_only(&db).expect("read conflict state");
+        assert_eq!(
+            store
+                .operation(operation)
+                .expect("read operation")
+                .expect("conflict operation")
+                .state,
+            OperationState::ConflictDetected
+        );
+        assert_eq!(
+            store
+                .step(operation, "1-merge")
+                .expect("read step")
+                .expect("conflict step")
+                .status,
+            StepStatus::Conflict
+        );
+    }
+
+    fs::remove_file(fixture.repository.join("target-notes.txt"))
+        .expect("remove target untracked file");
+    let applied = json(&fixture.arlott_in(&one, &approve), 0)["data"].clone();
+    assert_eq!(applied["preview"], false);
+    assert_eq!(applied["operationId"], operation);
+    let merge_tip = fixture.ref_tip("main");
+    assert_ne!(merge_tip, base);
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &merge_tip]),
+        format!("{merge_tip} {base} {tip_one}")
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.repository.join("feature-one.txt")).expect("merged target file"),
+        "one\n"
+    );
+    assert_eq!(fixture.git_ok(&["status", "--porcelain"]), "");
+    assert_eq!(fixture.ref_tip("feature/one"), tip_one);
+    assert_eq!(fixture.ref_tip("develop"), base);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/main"]
+    );
+    assert!(!fixture.repository.join(".git").join("MERGE_HEAD").exists());
+    {
+        let store = Storage::open_read_only(&db).expect("read completed state");
+        assert_eq!(
+            store
+                .operation(operation)
+                .expect("read operation")
+                .expect("completed operation")
+                .state,
+            OperationState::Completed
+        );
+        assert_eq!(
+            store
+                .step(operation, "1-merge")
+                .expect("read step")
+                .expect("applied step")
+                .status,
+            StepStatus::Applied
+        );
+        assert_eq!(store.worktree(operation).is_ok(), true);
+    }
+    assert_eq!(
+        json(&fixture.arlott_in(&one, &approve), 0)["data"]["preview"],
+        false
+    );
+    assert_eq!(fixture.ref_tip("main"), merge_tip);
+
+    let two = features.join("two");
+    fixture.git_ok(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature/two",
+        path_str(&two),
+        "main",
+    ]);
+    fs::write(two.join("feature-two.txt"), "two\n").expect("feature two file");
+    fixture.git_ok_in(&two, &["add", "feature-two.txt"]);
+    fixture.git_ok_in(&two, &["commit", "-m", "feat: add two"]);
+    let tip_two = fixture.git_ok_in(&two, &["rev-parse", "HEAD"]);
+    let squash_args = [
+        "--json",
+        "workflow",
+        "finish",
+        "feature.finish",
+        "--config",
+        cfg,
+        "--strategy",
+        "squash",
+    ];
+    let squash_preview = json(&fixture.arlott_in(&two, &squash_args), 0)["data"].clone();
+    assert_eq!(squash_preview["strategy"], "squash");
+    let mut squash_approve = squash_args.to_vec();
+    squash_approve.extend([
+        "--approve",
+        squash_preview["bindingDigest"]
+            .as_str()
+            .expect("squash digest"),
+    ]);
+    let before = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott_in(&two, &squash_approve), 0)["data"]["preview"],
+        false
+    );
+    let squash_tip = fixture.ref_tip("main");
+    assert_ne!(squash_tip, merge_tip);
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &squash_tip]),
+        format!("{squash_tip} {merge_tip}")
+    );
+    assert_eq!(
+        fixture.git_ok(&["log", "-1", "--format=%s", &squash_tip]),
+        "Squash 'feature/two' into 'main'"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.repository.join("feature-two.txt"))
+            .expect("squashed target file"),
+        "two\n"
+    );
+    assert_eq!(fixture.git_ok(&["status", "--porcelain"]), "");
+    assert_eq!(fixture.ref_tip("feature/two"), tip_two);
+    assert_eq!(fixture.ref_tip("develop"), base);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/main"]
+    );
+
+    let three = features.join("three");
+    fixture.git_ok(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature/three",
+        path_str(&three),
+        "main",
+    ]);
+    fs::write(three.join("feature-three.txt"), "three\n").expect("feature three file");
+    fixture.git_ok_in(&three, &["add", "feature-three.txt"]);
+    fixture.git_ok_in(&three, &["commit", "-m", "feat: add three"]);
+    let tip_three_old = fixture.git_ok_in(&three, &["rev-parse", "HEAD"]);
+    fs::write(fixture.repository.join("main-only.txt"), "main\n").expect("main file");
+    fixture.git_ok(&["add", "main-only.txt"]);
+    fixture.git_ok(&["commit", "-m", "chore: advance main"]);
+    let main_advance = fixture.ref_tip("main");
+
+    let rebase_args = [
+        "--json",
+        "workflow",
+        "finish",
+        "feature.finish",
+        "--config",
+        cfg,
+        "--strategy",
+        "rebase",
+    ];
+    let rebase_preview = json(&fixture.arlott_in(&three, &rebase_args), 0)["data"].clone();
+    assert_eq!(rebase_preview["strategy"], "rebase");
+    let mut rebase_approve = rebase_args.to_vec();
+    rebase_approve.extend([
+        "--approve",
+        rebase_preview["bindingDigest"]
+            .as_str()
+            .expect("rebase digest"),
+    ]);
+    let before = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott_in(&three, &rebase_approve), 0)["data"]["preview"],
+        false
+    );
+    let rebase_tip = fixture.ref_tip("feature/three");
+    assert_ne!(rebase_tip, tip_three_old);
+    assert_eq!(fixture.ref_tip("main"), rebase_tip);
+    assert_eq!(
+        fixture.git_ok(&["rev-parse", &format!("{rebase_tip}^")]),
+        main_advance
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.repository.join("feature-three.txt"))
+            .expect("rebased target file"),
+        "three\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.repository.join("main-only.txt")).expect("main file"),
+        "main\n"
+    );
+    assert_eq!(fixture.git_ok(&["status", "--porcelain"]), "");
+    assert_eq!(fixture.git_ok_in(&three, &["status", "--porcelain"]), "");
+    assert_eq!(fixture.ref_tip("develop"), base);
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/three", "refs/heads/main"]
+    );
+    let _ = ObjectId::from_hex(&rebase_tip).expect("rebased object id");
+}
+
+#[test]
+fn workflow_finish_conflict_during_back_merge_stops_for_manual_resolution_and_resumes() {
+    use arlott_application::execution::StepStatus;
+    use arlott_domain::operation::OperationState;
+    use arlott_storage::Storage;
+
+    let fixture = Fixture::new();
+    let base = fixture.commit_file("conflict.txt", "base\n");
+    fixture.git_ok(&["tag", "v0", &base]);
+    fixture.git_ok(&["branch", "develop", &base]);
+    let config = fixture.base.join("backmerge.yaml");
+    fs::write(
+        &config,
+        "version: 1\nworkflow:\n  profile: custom\n  roles:\n    production: {name: main}\n    development: {name: develop}\n    feature: {prefix: \"feature/\"}\n  transitions:\n    - action: feature.finish\n      source: feature\n      destination: production\n      guards: [clean-index]\n      steps: [merge, verify-landing, back-merge]\n      followUp: integration\nmerge:\n  feature.finish:\n    target: main\n    mode: local\n    strategy: no-fast-forward\n",
+    )
+    .expect("back-merge workflow config");
+    let cfg = path_str(&config);
+    let db = fixture.base.join("state").join("operations.sqlite3");
+    let root = fixture.base.join("worktrees");
+    fs::create_dir(&root).expect("worktree root");
+    let develop = root.join("develop");
+    let feature = root.join("feature");
+    fixture.git_ok(&["worktree", "add", path_str(&develop), "develop"]);
+    fs::write(develop.join("conflict.txt"), "develop\n").expect("develop change");
+    fixture.git_ok_in(&develop, &["add", "conflict.txt"]);
+    fixture.git_ok_in(&develop, &["commit", "-m", "develop: change conflict"]);
+    let develop_old = fixture.ref_tip("develop");
+
+    fixture.git_ok(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature/backmerge",
+        path_str(&feature),
+        &base,
+    ]);
+    fs::write(feature.join("conflict.txt"), "feature\n").expect("feature change");
+    fixture.git_ok_in(&feature, &["add", "conflict.txt"]);
+    fixture.git_ok_in(&feature, &["commit", "-m", "feat: change conflict"]);
+    let feature_tip = fixture.ref_tip("feature/backmerge");
+    let worktrees_before = fixture.git_ok(&["worktree", "list", "--porcelain"]);
+
+    let finish = [
+        "--json",
+        "workflow",
+        "finish",
+        "feature.finish",
+        "--config",
+        cfg,
+    ];
+    let before = fixture.ref_map();
+    let preview = json(&fixture.arlott_in(&feature, &finish), 0)["data"].clone();
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["source"], "feature/backmerge");
+    assert_eq!(preview["target"], "main");
+    assert_eq!(preview["steps"].as_array().map(Vec::len), Some(3));
+    assert_eq!(preview["steps"][2]["id"], "3-back-merge");
+    assert_eq!(preview["steps"][2]["action"], "back-merge");
+    assert_eq!(preview["steps"][2]["branch"], "develop");
+    assert_eq!(preview["steps"][2]["strategy"], "no-fast-forward");
+    assert!(!db.exists());
+    assert_eq!(fixture.ref_map(), before);
+
+    let operation = preview["operationId"]
+        .as_str()
+        .expect("back-merge operation");
+    let digest = preview["bindingDigest"]
+        .as_str()
+        .expect("back-merge digest");
+    let mut approve = finish.to_vec();
+    approve.extend(["--approve", digest]);
+    let conflict = fixture.arlott_in(&feature, &approve);
+    assert_eq!(
+        json(&conflict, 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    let main_tip = fixture.ref_tip("main");
+    assert_ne!(main_tip, base);
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &main_tip]),
+        format!("{main_tip} {base} {feature_tip}")
+    );
+    assert_eq!(fixture.ref_tip("develop"), develop_old);
+    assert_eq!(fixture.ref_tip("feature/backmerge"), feature_tip);
+    assert_eq!(
+        fixture.git_ok_in(&develop, &["rev-parse", "MERGE_HEAD"]),
+        main_tip
+    );
+    assert!(
+        fixture
+            .git_ok_in(&develop, &["status", "--porcelain=v1"])
+            .contains("UU conflict.txt")
+    );
+    {
+        let store = Storage::open_read_only(&db).expect("read back-merge conflict");
+        assert_eq!(
+            store
+                .operation(operation)
+                .expect("read operation")
+                .expect("conflict operation")
+                .state,
+            OperationState::ConflictDetected
+        );
+        assert_eq!(
+            store
+                .step(operation, "1-merge")
+                .expect("read merge step")
+                .expect("merge step")
+                .status,
+            StepStatus::Applied
+        );
+        assert_eq!(
+            store
+                .step(operation, "2-verify-landing")
+                .expect("read verify step")
+                .expect("verify step")
+                .status,
+            StepStatus::Applied
+        );
+        assert_eq!(
+            store
+                .step(operation, "3-back-merge")
+                .expect("read back-merge step")
+                .expect("back-merge step")
+                .status,
+            StepStatus::Conflict
+        );
+    }
+
+    let before_retry = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott_in(&feature, &approve), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_map(), before_retry);
+    assert_eq!(
+        fixture.git_ok_in(&develop, &["rev-parse", "MERGE_HEAD"]),
+        main_tip
+    );
+    assert!(
+        fixture
+            .git_ok_in(&develop, &["status", "--porcelain=v1"])
+            .contains("UU conflict.txt")
+    );
+
+    fs::write(develop.join("conflict.txt"), "resolved\n").expect("resolve conflict");
+    fixture.git_ok_in(&develop, &["add", "conflict.txt"]);
+    let applied = json(&fixture.arlott_in(&feature, &approve), 0)["data"].clone();
+    assert_eq!(applied["preview"], false);
+    assert_eq!(applied["operationId"], operation);
+    let develop_tip = fixture.ref_tip("develop");
+    assert_ne!(develop_tip, develop_old);
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &develop_tip]),
+        format!("{develop_tip} {develop_old} {main_tip}")
+    );
+    assert_eq!(
+        fs::read_to_string(develop.join("conflict.txt")).expect("resolved file"),
+        "resolved\n"
+    );
+    assert_eq!(fixture.git_ok_in(&develop, &["status", "--porcelain"]), "");
+    assert!(!fixture.repository.join(".git").join("MERGE_HEAD").exists());
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/develop", "refs/heads/main"]
+    );
+    assert_eq!(fixture.git_ok(&["rev-parse", "v0"]), base);
+    let registrations = |text: &str| {
+        text.lines()
+            .filter(|line| line.starts_with("worktree ") || line.starts_with("branch "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        registrations(&fixture.git_ok(&["worktree", "list", "--porcelain"])),
+        registrations(&worktrees_before)
+    );
+    {
+        let store = Storage::open_read_only(&db).expect("read completed back-merge");
+        assert_eq!(
+            store
+                .operation(operation)
+                .expect("read operation")
+                .expect("completed operation")
+                .state,
+            OperationState::Completed
+        );
+        assert_eq!(
+            store
+                .step(operation, "3-back-merge")
+                .expect("read back-merge step")
+                .expect("applied step")
+                .status,
+            StepStatus::Applied
+        );
+    }
+
+    let before_replay = fixture.ref_map();
+    assert_eq!(
+        json(&fixture.arlott_in(&feature, &approve), 0)["data"]["preview"],
+        false
+    );
+    assert_eq!(fixture.ref_map(), before_replay);
+}
+
+#[test]
+fn workflow_sync_merge_and_rebase_conflicts_stop_and_resume_the_pinned_operation() {
+    use arlott_application::execution::StepStatus;
+    use arlott_domain::operation::OperationState;
+    use arlott_storage::Storage;
+
+    let fixture = Fixture::new();
+    let base = fixture.commit_file("conflict.txt", "base\n");
+    fixture.git_ok(&["branch", "develop", &base]);
+    let config = fixture.base.join("gitflow.yaml");
+    fs::write(&config, "version: 1\nworkflow: {profile: gitflow}\n").expect("workflow config");
+    let cfg = path_str(&config);
+    let db = fixture.base.join("state").join("operations.sqlite3");
+    fixture.git_ok(&["checkout", "develop"]);
+    fs::write(fixture.repository.join("conflict.txt"), "develop\n").expect("develop change");
+    fixture.git_ok(&["add", "conflict.txt"]);
+    fixture.git_ok(&["commit", "-m", "develop: change conflict"]);
+    let develop_tip = fixture.ref_tip("develop");
+
+    fixture.git_ok(&["checkout", "-b", "feature/sync-merge", &base]);
+    fs::write(fixture.repository.join("conflict.txt"), "merge\n").expect("merge change");
+    fixture.git_ok(&["add", "conflict.txt"]);
+    fixture.git_ok(&["commit", "-m", "feat: conflicting merge input"]);
+    let merge_old = fixture.ref_tip("feature/sync-merge");
+    let merge_case = [
+        "--json",
+        "workflow",
+        "sync",
+        "--config",
+        cfg,
+        "--source",
+        "develop",
+        "--strategy",
+        "merge-commit",
+    ];
+    let before = fixture.ref_map();
+    let preview = json(&fixture.arlott(&merge_case), 0)["data"].clone();
+    let operation = preview["operationId"]
+        .as_str()
+        .expect("merge sync operation");
+    let digest = preview["bindingDigest"]
+        .as_str()
+        .expect("merge sync digest");
+    let mut approve = merge_case.to_vec();
+    approve.extend(["--approve", digest]);
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_tip("feature/sync-merge"), merge_old);
+    assert_eq!(fixture.git_ok(&["rev-parse", "MERGE_HEAD"]), develop_tip);
+    assert!(
+        fixture
+            .git_ok(&["status", "--porcelain=v1"])
+            .contains("UU conflict.txt")
+    );
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        Vec::<String>::new()
+    );
+    {
+        let store = Storage::open_read_only(&db).expect("read sync conflict");
+        assert_eq!(
+            store
+                .operation(operation)
+                .expect("read merge sync operation")
+                .expect("conflicted merge sync")
+                .state,
+            OperationState::ConflictDetected
+        );
+        assert_eq!(
+            store
+                .step(operation, "1-sync")
+                .expect("read sync step")
+                .expect("sync step")
+                .status,
+            StepStatus::Conflict
+        );
+    }
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_tip("feature/sync-merge"), merge_old);
+    assert_eq!(fixture.ref_tip("develop"), develop_tip);
+
+    fs::write(fixture.repository.join("conflict.txt"), "merged\n").expect("resolve merge");
+    fixture.git_ok(&["add", "conflict.txt"]);
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["preview"], false);
+    let merge_tip = fixture.ref_tip("feature/sync-merge");
+    assert_eq!(
+        fixture.git_ok(&["rev-list", "--parents", "-n", "1", &merge_tip]),
+        format!("{merge_tip} {merge_old} {develop_tip}")
+    );
+    assert_eq!(fixture.ref_tip("develop"), develop_tip);
+    assert!(fixture.git_ok(&["status", "--porcelain"]).is_empty());
+    let before_replay = fixture.ref_map();
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["preview"], false);
+    assert_eq!(fixture.ref_map(), before_replay);
+
+    fixture.git_ok(&["checkout", "-b", "feature/sync-rebase", &base]);
+    fs::write(fixture.repository.join("conflict.txt"), "rebase\n").expect("rebase change");
+    fixture.git_ok(&["add", "conflict.txt"]);
+    fixture.git_ok(&["commit", "-m", "feat: conflicting rebase input"]);
+    let rebase_old = fixture.ref_tip("feature/sync-rebase");
+    let rebase_case = [
+        "--json",
+        "workflow",
+        "sync",
+        "--config",
+        cfg,
+        "--source",
+        "develop",
+        "--strategy",
+        "rebase",
+    ];
+    let before = fixture.ref_map();
+    let preview = json(&fixture.arlott(&rebase_case), 0)["data"].clone();
+    let digest = preview["bindingDigest"]
+        .as_str()
+        .expect("rebase sync digest");
+    let mut approve = rebase_case.to_vec();
+    approve.extend(["--approve", digest]);
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_tip("feature/sync-rebase"), rebase_old);
+    assert!(
+        fixture
+            .repository
+            .join(".git")
+            .join("rebase-merge")
+            .is_dir()
+            || fixture
+                .repository
+                .join(".git")
+                .join("rebase-apply")
+                .is_dir()
+    );
+    assert!(
+        fixture
+            .git_ok(&["status", "--porcelain=v1"])
+            .contains("UU conflict.txt")
+    );
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        json(&fixture.arlott(&approve), 6)["diagnostics"][0]["key"],
+        "workflow.worktree_conflict"
+    );
+    assert_eq!(fixture.ref_tip("feature/sync-rebase"), rebase_old);
+
+    fs::write(fixture.repository.join("conflict.txt"), "rebased\n").expect("resolve rebase");
+    fixture.git_ok(&["add", "conflict.txt"]);
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["preview"], false);
+    let rebase_tip = fixture.ref_tip("feature/sync-rebase");
+    assert_ne!(rebase_tip, rebase_old);
+    assert_eq!(
+        fixture.git_ok(&["rev-parse", &format!("{rebase_tip}^")]),
+        develop_tip
+    );
+    assert_eq!(fixture.git_ok(&["show", "HEAD:conflict.txt"]), "rebased");
+    assert_eq!(fixture.ref_tip("develop"), develop_tip);
+    assert!(fixture.git_ok(&["status", "--porcelain"]).is_empty());
+    assert!(
+        !fixture
+            .repository
+            .join(".git")
+            .join("rebase-merge")
+            .exists()
+    );
+    assert!(
+        !fixture
+            .repository
+            .join(".git")
+            .join("rebase-apply")
+            .exists()
+    );
+    assert_eq!(
+        changed_refs(&before, &fixture.ref_map()),
+        vec!["refs/heads/feature/sync-rebase"]
+    );
+    let before_replay = fixture.ref_map();
+    assert_eq!(json(&fixture.arlott(&approve), 0)["data"]["preview"], false);
+    assert_eq!(fixture.ref_map(), before_replay);
 }

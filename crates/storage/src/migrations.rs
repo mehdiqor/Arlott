@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{SchemaStatus, StorageError};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 const V1: &str = r#"
 CREATE TABLE operations (
@@ -99,7 +99,16 @@ CREATE TABLE observations (
 );
 "#;
 
-pub(crate) const MIGRATIONS: &[(u32, &str)] = &[(1, V1), (2, V2)];
+const V3: &str = r#"
+CREATE TABLE operation_plans (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    plan TEXT NOT NULL,
+    CHECK(length(operation_id) > 0),
+    CHECK(length(plan) > 0)
+);
+"#;
+
+pub(crate) const MIGRATIONS: &[(u32, &str)] = &[(1, V1), (2, V2), (3, V3)];
 
 pub(crate) fn migrate(
     connection: &mut Connection,
@@ -321,7 +330,13 @@ mod tests {
             )
             .expect("preserved step");
         assert_eq!(steps, 1);
-        for table in ["repositories", "worktrees", "reservations", "observations"] {
+        for table in [
+            "repositories",
+            "worktrees",
+            "reservations",
+            "observations",
+            "operation_plans",
+        ] {
             let exists: bool = connection
                 .query_row(
                     "SELECT EXISTS(

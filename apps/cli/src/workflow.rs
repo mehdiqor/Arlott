@@ -1,3 +1,5 @@
+#[path = "workflow_local.rs"]
+mod local;
 #[path = "workflow_worktree.rs"]
 mod worktree;
 
@@ -39,6 +41,50 @@ enum Action {
         #[command(flatten)]
         settings: Settings,
     },
+    /// Preview or approve a commit of staged changes on the current branch.
+    Commit {
+        /// Commit message; omitted uses the default staged-change message.
+        #[arg(long)]
+        message: Option<String>,
+        /// Apply the exact plan returned by a preceding preview.
+        #[arg(long, value_name = "DIGEST")]
+        approve: Option<String>,
+        #[command(flatten)]
+        settings: Settings,
+    },
+    /// Preview or approve syncing the current branch from integration history.
+    Sync {
+        /// Source branch; omitted selects the integration or production branch.
+        #[arg(long)]
+        source: Option<String>,
+        /// Explicit merge strategy: fast-forward-only, merge-commit, no-fast-forward, squash or rebase.
+        #[arg(long)]
+        strategy: Option<String>,
+        /// Apply the exact plan returned by a preceding preview.
+        #[arg(long, value_name = "DIGEST")]
+        approve: Option<String>,
+        #[command(flatten)]
+        settings: Settings,
+    },
+    /// Preview or approve a local finish action.
+    Finish {
+        /// Local finish route such as feature.finish.
+        action: String,
+        /// Optional destination branch within the configured role.
+        #[arg(long)]
+        target: Option<String>,
+        /// Explicit merge strategy for a local merge route.
+        #[arg(long)]
+        strategy: Option<String>,
+        /// Merge or squash commit message; omitted uses the generated message.
+        #[arg(long)]
+        message: Option<String>,
+        /// Apply the exact plan returned by a preceding preview.
+        #[arg(long, value_name = "DIGEST")]
+        approve: Option<String>,
+        #[command(flatten)]
+        settings: Settings,
+    },
     /// Render a read-only plan against the selected checkout.
     Plan {
         action: String,
@@ -58,6 +104,9 @@ impl Options {
             Action::Plan { .. } => "workflow plan",
             Action::Start { .. } => "workflow start",
             Action::Cleanup { .. } => "workflow cleanup",
+            Action::Commit { .. } => "workflow commit",
+            Action::Sync { .. } => "workflow sync",
+            Action::Finish { .. } => "workflow finish",
         }
     }
 }
@@ -74,7 +123,10 @@ pub(super) async fn run(
             Action::List { settings }
             | Action::Plan { settings, .. }
             | Action::Start { settings, .. }
-            | Action::Cleanup { settings, .. } => settings,
+            | Action::Cleanup { settings, .. }
+            | Action::Commit { settings, .. }
+            | Action::Sync { settings, .. }
+            | Action::Finish { settings, .. } => settings,
         };
         let resolved = commit::policy(settings, directory, git, cancel).await?;
         let effective = resolved.config.ok_or_else(|| {
@@ -92,6 +144,60 @@ pub(super) async fn run(
             }
             Action::Cleanup { options, .. } => {
                 worktree::cleanup(options, directory, git, cancel, &effective.digest).await
+            }
+            Action::Commit {
+                message, approve, ..
+            } => {
+                local::commit(
+                    message,
+                    approve,
+                    directory,
+                    git,
+                    cancel,
+                    &graph,
+                    &effective.digest,
+                )
+                .await
+            }
+            Action::Sync {
+                source,
+                strategy,
+                approve,
+                ..
+            } => {
+                local::sync(
+                    source,
+                    strategy,
+                    approve,
+                    directory,
+                    git,
+                    cancel,
+                    &graph,
+                    &effective.digest,
+                )
+                .await
+            }
+            Action::Finish {
+                action,
+                target,
+                strategy,
+                message,
+                approve,
+                ..
+            } => {
+                local::finish(
+                    action,
+                    target,
+                    strategy,
+                    message,
+                    approve,
+                    directory,
+                    git,
+                    cancel,
+                    &graph,
+                    &effective.digest,
+                )
+                .await
             }
             Action::List { .. } => {
                 let routes: Vec<_> = graph.routes().map(route_data).collect();

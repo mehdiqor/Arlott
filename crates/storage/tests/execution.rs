@@ -8,9 +8,11 @@ use std::sync::{Arc, Barrier};
 
 use arlott_application::execution::{
     Approval, AutomatedGrant, EffectDraft, EffectError, EffectIntent, EffectObservation,
-    ExecutionError, ExecutionOutcome, ExecutionPlan, ExecutionStep, LocalEffects, PlanConsent,
-    ReservationRequest, RunOptions, StepConsent, StepStatus, execute, preview,
+    ExecutionError, ExecutionOutcome, ExecutionPlan, ExecutionStep, LocalEffects, NewStep,
+    PlanConsent, ReservationRequest, RunOptions, StepConsent, StepPreparation, StepResultUpdate,
+    StepStatus, execute, preview,
 };
+use arlott_application::journal::NewOperation;
 use arlott_application::workflow::{self, Effect as WorkflowEffect};
 use arlott_domain::execution::ExecutionMode;
 use arlott_domain::operation::OperationState;
@@ -38,6 +40,8 @@ fn step(id: &str, branch: &str, resources: &[&str]) -> ExecutionStep {
         depends_on: Vec::new(),
         guards: vec!["trusted-policy".to_owned()],
         resources: resources.iter().map(|value| (*value).to_owned()).collect(),
+        strategy: None,
+        protected_target: false,
     }
 }
 
@@ -1104,6 +1108,79 @@ fn concurrent_reservation_acquisition_has_one_winner() {
 }
 
 #[test]
+fn operation_plans_are_immutable_and_conflict_steps_reopen_once() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut storage = Storage::open(directory.path().join("journal.sqlite3")).expect("storage");
+    assert_eq!(storage.operation_plan("op-1").expect("missing plan"), None);
+    let encoded = r#"{"operationId":"op-1","steps":[]}"#;
+    storage
+        .save_operation_plan("op-1", encoded)
+        .expect("save plan");
+    storage
+        .save_operation_plan("op-1", encoded)
+        .expect("idempotent save plan");
+    assert_eq!(
+        storage.operation_plan("op-1").expect("plan").as_deref(),
+        Some(encoded)
+    );
+    assert!(matches!(
+        storage.save_operation_plan("op-1", r#"{"operationId":"other"}"#),
+        Err(StorageError::InvalidInput("operation plan"))
+    ));
+
+    storage
+        .create_operation(&NewOperation {
+            operation_id: "op-1".to_owned(),
+            repository_id: "repo-1".to_owned(),
+            kind: "feature.finish".to_owned(),
+            schema_version: 1,
+            plan_digest: "plan-digest".to_owned(),
+            policy_digest: "policy-digest".to_owned(),
+            created_at: 10,
+            updated_at: 10,
+        })
+        .expect("operation");
+    storage
+        .insert_step(&NewStep {
+            operation_id: "op-1".to_owned(),
+            step_id: "step-1".to_owned(),
+            dependencies: Vec::new(),
+            action: "merge".to_owned(),
+            expected_refs: BTreeMap::new(),
+            updated_at: 10,
+        })
+        .expect("step");
+    storage
+        .prepare_step(&StepPreparation {
+            operation_id: "op-1".to_owned(),
+            step_id: "step-1".to_owned(),
+            effect_key: "effect-1".to_owned(),
+            intent: "{}".to_owned(),
+            updated_at: 11,
+        })
+        .expect("prepare");
+    storage
+        .finish_step(&StepResultUpdate {
+            operation_id: "op-1".to_owned(),
+            step_id: "step-1".to_owned(),
+            status: StepStatus::Conflict,
+            evidence: "unresolved file".to_owned(),
+            updated_at: 12,
+        })
+        .expect("conflict");
+    let reopened = storage
+        .reopen_conflict_step("op-1", "step-1", 13)
+        .expect("reopen");
+    assert_eq!(reopened.status, StepStatus::Pending);
+    assert_eq!(reopened.evidence, None);
+    assert_eq!(reopened.updated_at, 13);
+    assert!(matches!(
+        storage.reopen_conflict_step("op-1", "step-1", 14),
+        Err(StorageError::InvalidInput("step status"))
+    ));
+}
+
+#[test]
 fn workflow_plan_binds_consent_and_derives_resources() {
     let commit = arlott_application::git::ObjectId::from_hex(&"a".repeat(40)).expect("object id");
     let workflow_plan = workflow::Plan {
@@ -1133,6 +1210,7 @@ fn workflow_plan_binds_consent_and_derives_resources() {
                 depends_on: None,
                 guards: vec![],
                 branch: "feature/demo".to_owned(),
+                strategy: None,
             },
             workflow::PlannedStep {
                 id: "2-push".to_owned(),
@@ -1140,9 +1218,11 @@ fn workflow_plan_binds_consent_and_derives_resources() {
                 depends_on: Some("1-create-branch".to_owned()),
                 guards: vec![],
                 branch: "feature/demo".to_owned(),
+                strategy: None,
             },
         ],
         merge: None,
+        protected_targets: Vec::new(),
     };
     let first = ExecutionPlan::from_workflow("op-workflow", "repo-1", &workflow_plan)
         .expect("execution plan");

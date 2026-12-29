@@ -59,4 +59,4 @@ On native Windows, Git for Windows rejected verbatim paths in the [preceding CI 
 
 ## Revisit when
 
-T15 extends workflow execution to commit, sync, finish and conflict recovery. Reuse the common-directory OS lock for shared worktree mutations, use the same scoped reservation keys for refs and paths, and keep approval and recovery checks tied to each effect. Provider identity and remote recovery remain covered by T10 and T11.
+T15 now extends workflow execution to commit, sync, finish and conflict recovery using the same common-directory lock, scoped reservation keys and per-effect approval and recovery checks; see [local workflow effects](local-workflow-effects.md). Revisit target-checkout transitions if conflict recovery without a checked-out target is required. Provider identity and remote recovery remain covered by T10 and T11.

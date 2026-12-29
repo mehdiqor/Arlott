@@ -2,7 +2,7 @@
 
 mod presets;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Profile {
@@ -246,12 +246,14 @@ pub struct Settings {
     pub routes: Vec<Route>,
     pub merge: BTreeMap<String, MergePolicy>,
     pub allow_direct_trunk: bool,
+    pub protected: BTreeSet<String>,
 }
 
 pub struct Graph {
     profile: Profile,
     roles: BTreeMap<String, Role>,
     routes: BTreeMap<String, Route>,
+    protected: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -270,6 +272,7 @@ pub enum Error {
     FollowUpAmbiguous,
     GuardBlocked,
     MissingRemote,
+    ProtectedTarget,
 }
 
 impl Graph {
@@ -294,6 +297,10 @@ impl Graph {
             }
         }
 
+        let protected = settings.protected;
+        if protected.iter().any(|branch| !valid_ref(branch)) {
+            return Err(Error::InvalidRoute);
+        }
         let routes = if profile == Profile::Custom {
             settings.routes
         } else if settings.routes.is_empty() {
@@ -353,11 +360,34 @@ impl Graph {
             profile,
             roles,
             routes: by_action,
+            protected,
         })
     }
 
     pub fn profile(&self) -> Profile {
         self.profile
+    }
+
+    pub fn protected(&self) -> impl Iterator<Item = &str> {
+        self.protected.iter().map(String::as_str)
+    }
+
+    pub fn is_protected(&self, branch: &str) -> bool {
+        self.protected.contains(branch)
+    }
+
+    pub fn branch_for_role<'a>(
+        &self,
+        role: &str,
+        existing: impl Iterator<Item = &'a str>,
+    ) -> Result<&'a str, Error> {
+        let definition = self.roles.get(role).ok_or(Error::InvalidRole)?;
+        let branch = single(existing.filter(|name| self.role_for(name) == Some(role)))?;
+        if definition.matcher.accepts(branch) {
+            Ok(branch)
+        } else {
+            Err(Error::WrongTargetRole)
+        }
     }
 
     pub fn routes(&self) -> impl Iterator<Item = &Route> {

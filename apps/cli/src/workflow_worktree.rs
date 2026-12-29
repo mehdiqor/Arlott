@@ -2,7 +2,7 @@ use crate::{commit, output::Diagnostic, worktree};
 use arlott_application::{
     execution::{
         self, Approval, Cancellation, EffectIntent, ExecutionError, ExecutionOutcome,
-        ExecutionPlan, PlanConsent, RunOptions, StepStatus,
+        ExecutionPlan, LocalEffects, PlanConsent, RunOptions, StepStatus,
     },
     git::{Head, ObjectId, ReadError, RepositorySnapshot},
     workflow::{self, Facts},
@@ -185,7 +185,8 @@ pub(super) async fn start(
             record,
         },
     };
-    execute(store, &plan, effects, options.approve, now).await?;
+    let effects_cancel = effects.cancel.clone();
+    execute(store, &plan, effects, options.approve, now, effects_cancel).await?;
     let finalize = CancellationToken::new();
     let current = git
         .inspect(directory, &finalize)
@@ -272,7 +273,16 @@ pub(super) async fn cleanup(
         cancel: cancel.clone(),
         effect: WorktreeEffect::Remove { head, record },
     };
-    execute(store, &plan, effects, options.approve, timestamp()?).await?;
+    let effects_cancel = effects.cancel.clone();
+    execute(
+        store,
+        &plan,
+        effects,
+        options.approve,
+        timestamp()?,
+        effects_cancel,
+    )
+    .await?;
     Ok(result(&plan, &options.worktree_id, false))
 }
 
@@ -332,14 +342,17 @@ fn cleanup_record(store: &Storage, options: &CleanupOptions) -> Result<WorktreeR
     Ok(record)
 }
 
-async fn execute(
+pub(super) async fn execute<E>(
     mut store: Storage,
     plan: &ExecutionPlan,
-    mut effects: GitWorktreeEffects,
+    mut effects: E,
     approval: Option<String>,
     now: i64,
-) -> Result<(), Diagnostic> {
-    let cancel = effects.cancel.clone();
+    cancel: CancellationToken,
+) -> Result<(), Diagnostic>
+where
+    E: LocalEffects + Send + 'static,
+{
     let plan = plan.clone();
     let approval = approval.map(|value| {
         Approval::Plan(PlanConsent {
@@ -386,7 +399,7 @@ impl Cancellation for RunCancellation<'_> {
 }
 
 /// Give a fresh preview a new attempt while preserving exact approval replay.
-fn approval_attempt(approval: Option<&str>) -> Result<Option<String>, Diagnostic> {
+pub(super) fn approval_attempt(approval: Option<&str>) -> Result<Option<String>, Diagnostic> {
     if let Some(approval) = approval {
         return Ok(approval
             .split_once('.')
@@ -397,7 +410,10 @@ fn approval_attempt(approval: Option<&str>) -> Result<Option<String>, Diagnostic
     Ok(Some(format!("{:032x}", u128::from_be_bytes(bytes))))
 }
 
-fn verify_approval(plan: &ExecutionPlan, approval: Option<&str>) -> Result<(), Diagnostic> {
+pub(super) fn verify_approval(
+    plan: &ExecutionPlan,
+    approval: Option<&str>,
+) -> Result<(), Diagnostic> {
     if approval.is_some_and(|value| value != plan.binding_digest) {
         return Err(Diagnostic::workflow_execution(ExecutionError::PlanChanged));
     }
@@ -428,7 +444,7 @@ fn path_text(path: &Path) -> Result<&str, Diagnostic> {
     })
 }
 
-fn timestamp() -> Result<i64, Diagnostic> {
+pub(super) fn timestamp() -> Result<i64, Diagnostic> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -436,7 +452,7 @@ fn timestamp() -> Result<i64, Diagnostic> {
         .ok_or_else(Diagnostic::workflow_state)
 }
 
-fn state_path() -> Result<PathBuf, Diagnostic> {
+pub(super) fn state_path() -> Result<PathBuf, Diagnostic> {
     let directory = env::var_os("ARLOTT_STATE_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -458,7 +474,7 @@ fn state_path() -> Result<PathBuf, Diagnostic> {
     Ok(directory.join("operations.sqlite3"))
 }
 
-fn open_state() -> Result<Storage, Diagnostic> {
+pub(super) fn open_state() -> Result<Storage, Diagnostic> {
     let path = state_path()?;
     let directory = path.parent().ok_or_else(Diagnostic::workflow_state)?;
     let mut builder = fs::DirBuilder::new();

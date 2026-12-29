@@ -2,7 +2,7 @@
 
 use crate::git::{Head, ObjectId, RepositorySnapshot};
 use arlott_domain::workflow::{
-    Error, FollowUp, Graph, Guard, MergePolicy, Mode, Profile, Route, Step,
+    Error, FollowUp, Graph, Guard, MergePolicy, Mode, Profile, Route, Step, Strategy,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -17,6 +17,7 @@ pub struct PlannedStep {
     pub depends_on: Option<String>,
     pub guards: Vec<Guard>,
     pub branch: String,
+    pub strategy: Option<Strategy>,
 }
 
 impl PlannedStep {
@@ -44,7 +45,7 @@ impl PlannedStep {
             }
             Effect::Builtin(Step::Push) => (&["remote-ref"], Some("remote ref changes"), None),
             Effect::Builtin(Step::OpenReview) => (&["review"], Some("review creation"), None),
-            Effect::Builtin(Step::Merge | Step::BackMerge) => {
+            Effect::Builtin(Step::Merge | Step::BackMerge) | Effect::Sync => {
                 (&["target-ref"], Some("history changes and conflicts"), None)
             }
             Effect::Builtin(Step::Tag) => (&["tag"], Some("release tag creation"), None),
@@ -58,6 +59,7 @@ impl PlannedStep {
 pub enum Effect {
     Builtin(Step),
     AwaitManualMerge,
+    Sync,
 }
 
 impl Effect {
@@ -65,6 +67,7 @@ impl Effect {
         match self {
             Self::Builtin(step) => step.name(),
             Self::AwaitManualMerge => "await-manual-merge",
+            Self::Sync => "sync",
         }
     }
 }
@@ -82,6 +85,7 @@ pub struct Plan {
     pub guards: Vec<Guard>,
     pub steps: Vec<PlannedStep>,
     pub merge: Option<MergePolicy>,
+    pub protected_targets: Vec<String>,
 }
 
 pub struct Facts<'a> {
@@ -151,7 +155,39 @@ pub fn plan(
         .into_iter()
         .map(|(branch, current)| ExpectedRef { branch, current })
         .collect();
-    let steps = steps(route, name, target, follow_up);
+    let mut planned = steps(route, name, target, follow_up);
+    for step in &mut planned {
+        step.strategy = match step.effect {
+            Effect::Builtin(Step::Merge | Step::BackMerge) => {
+                route.merge.as_ref().map(|merge| merge.strategy)
+            }
+            _ => None,
+        };
+    }
+    if planned.iter().any(|step| {
+        matches!(step.effect, Effect::Builtin(Step::BackMerge))
+            && step.strategy == Some(Strategy::Rebase)
+    }) {
+        return Err(Error::InvalidRoute);
+    }
+    let protected_targets: Vec<String> = graph.protected().map(str::to_owned).collect();
+    let local_mode = route
+        .merge
+        .as_ref()
+        .is_none_or(|merge| merge.mode == Mode::Local);
+    if planned.iter().any(|step| {
+        graph.is_protected(&step.branch)
+            && match step.effect {
+                Effect::Builtin(
+                    Step::Commit | Step::CherryPick | Step::BackMerge | Step::CreateBranch,
+                ) => true,
+                Effect::Builtin(Step::Merge) => local_mode,
+                _ => false,
+            }
+    }) {
+        return Err(Error::ProtectedTarget);
+    }
+    let steps = planned;
     let needs_remote = steps.iter().any(|step| {
         matches!(
             step.effect,
@@ -184,7 +220,189 @@ pub fn plan(
         guards: route.guards.clone(),
         steps,
         merge: route.merge.clone(),
+        protected_targets,
     })
+}
+
+/// Build a local sync transition from the repository's integration or production branch.
+pub fn plan_sync(
+    graph: &Graph,
+    requested_source: Option<&str>,
+    strategy: Strategy,
+    policy_digest: &str,
+    snapshot: &RepositorySnapshot,
+    branches: &BTreeMap<String, ObjectId>,
+    dirty: bool,
+) -> Result<Plan, Error> {
+    let Some(worktree) = &snapshot.location.worktree else {
+        return Err(Error::GuardBlocked);
+    };
+    let Head::Branch {
+        name: target,
+        commit,
+    } = &snapshot.head
+    else {
+        return Err(Error::WrongSourceRole);
+    };
+    if graph.is_protected(target) {
+        return Err(Error::ProtectedTarget);
+    }
+    if branches.get(target) != Some(commit)
+        || dirty
+        || snapshot.index.iter().any(|entry| entry.stage != 0)
+    {
+        return Err(Error::GuardBlocked);
+    }
+    let source = match requested_source {
+        Some(source) => {
+            if crate::workflow::valid_branch(source)
+                && source != target
+                && branches.contains_key(source)
+            {
+                source.to_owned()
+            } else {
+                return Err(Error::WrongTargetRole);
+            }
+        }
+        None => {
+            let keys: Vec<&str> = branches.keys().map(String::as_str).collect();
+            match graph.integration(keys.iter().copied()) {
+                Ok(branch) => branch.to_owned(),
+                Err(Error::MissingTarget) => graph
+                    .branch_for_role("production", keys.iter().copied())
+                    .map(str::to_owned)
+                    .map_err(|_| Error::MissingTarget)?,
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    if source == *target {
+        return Err(Error::SameBranch);
+    }
+    let source_commit = branches.get(&source).ok_or(Error::MissingTarget)?.clone();
+    let protected_targets: Vec<String> = graph.protected().map(str::to_owned).collect();
+    let merge = MergePolicy {
+        target: None,
+        mode: Mode::Local,
+        strategy,
+        approval_threshold: 0,
+        required_checks: Vec::new(),
+        cleanup: false,
+    };
+    let step = PlannedStep {
+        id: "1-sync".to_owned(),
+        effect: Effect::Sync,
+        depends_on: None,
+        guards: vec![Guard::FreshRefs, Guard::TrustedPolicy],
+        branch: target.clone(),
+        strategy: Some(strategy),
+    };
+    Ok(Plan {
+        profile: graph.profile(),
+        action: "sync".to_owned(),
+        source: source.clone(),
+        target: target.clone(),
+        repository: snapshot.location.common_dir.clone(),
+        worktree: worktree.clone(),
+        remote: None,
+        policy_digest: policy_digest.to_owned(),
+        expected_refs: vec![
+            ExpectedRef {
+                branch: target.clone(),
+                current: Some(commit.clone()),
+            },
+            ExpectedRef {
+                branch: source,
+                current: Some(source_commit),
+            },
+        ],
+        guards: vec![Guard::FreshRefs, Guard::TrustedPolicy],
+        steps: vec![step],
+        merge: Some(merge),
+        protected_targets,
+    })
+}
+
+/// Build a local commit plan for staged changes on the current branch.
+pub fn plan_commit(
+    graph: &Graph,
+    policy_digest: &str,
+    snapshot: &RepositorySnapshot,
+    branches: &BTreeMap<String, ObjectId>,
+    staged: bool,
+) -> Result<Plan, Error> {
+    let Some(worktree) = &snapshot.location.worktree else {
+        return Err(Error::GuardBlocked);
+    };
+    let Head::Branch { name, commit } = &snapshot.head else {
+        return Err(Error::WrongSourceRole);
+    };
+    if graph.is_protected(name) {
+        return Err(Error::ProtectedTarget);
+    }
+    if branches.get(name) != Some(commit)
+        || snapshot.index.iter().any(|entry| entry.stage != 0)
+        || !staged
+    {
+        return Err(Error::GuardBlocked);
+    }
+    let step = PlannedStep {
+        id: "1-commit".to_owned(),
+        effect: Effect::Builtin(Step::Commit),
+        depends_on: None,
+        guards: vec![Guard::FreshRefs, Guard::TrustedPolicy, Guard::StagedChanges],
+        branch: name.clone(),
+        strategy: None,
+    };
+    Ok(Plan {
+        profile: graph.profile(),
+        action: "commit".to_owned(),
+        source: name.clone(),
+        target: name.clone(),
+        repository: snapshot.location.common_dir.clone(),
+        worktree: worktree.clone(),
+        remote: None,
+        policy_digest: policy_digest.to_owned(),
+        expected_refs: vec![ExpectedRef {
+            branch: name.clone(),
+            current: Some(commit.clone()),
+        }],
+        guards: vec![Guard::FreshRefs, Guard::TrustedPolicy, Guard::StagedChanges],
+        steps: vec![step],
+        merge: None,
+        protected_targets: graph.protected().map(str::to_owned).collect(),
+    })
+}
+
+/// Replace the planned merge strategy for a local merge transition.
+pub fn with_strategy(mut plan: Plan, strategy: Strategy) -> Result<Plan, Error> {
+    let Some(merge) = plan.merge.as_mut() else {
+        return Err(Error::InvalidRoute);
+    };
+    if merge.mode != Mode::Local
+        || !plan
+            .steps
+            .iter()
+            .any(|step| matches!(step.effect, Effect::Builtin(Step::Merge | Step::BackMerge)))
+        || (strategy == Strategy::Rebase
+            && plan
+                .steps
+                .iter()
+                .any(|step| matches!(step.effect, Effect::Builtin(Step::BackMerge))))
+    {
+        return Err(Error::InvalidRoute);
+    }
+    merge.strategy = strategy;
+    for step in &mut plan.steps {
+        if matches!(step.effect, Effect::Builtin(Step::Merge | Step::BackMerge)) {
+            step.strategy = Some(strategy);
+        }
+    }
+    Ok(plan)
+}
+
+fn valid_branch(branch: &str) -> bool {
+    arlott_domain::branch::check(branch) != Err(arlott_domain::branch::BranchViolation::RefSyntax)
 }
 
 fn follow_up<'a>(
@@ -234,6 +452,7 @@ fn steps(route: &Route, source: &str, target: &str, follow_up: Option<&str>) -> 
             depends_on,
             guards,
             branch: branch.into(),
+            strategy: None,
         });
     };
     for step in &route.steps {

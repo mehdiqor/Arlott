@@ -156,6 +156,8 @@ fn worktree_plan(
         depends_on: Vec::new(),
         guards: guards.iter().map(|guard| digest_fields([guard])).collect(),
         resources,
+        strategy: None,
+        protected_target: false,
     };
     let mut plan = ExecutionPlan::new(
         "worktree-preview",

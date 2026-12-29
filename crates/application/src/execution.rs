@@ -111,6 +111,14 @@ pub trait ExecutionStore: Journal {
     fn steps(&self, operation_id: &str) -> Result<Vec<StepRecord>, JournalError>;
     fn prepare_step(&mut self, preparation: &StepPreparation) -> Result<StepRecord, JournalError>;
     fn finish_step(&mut self, result: &StepResultUpdate) -> Result<StepRecord, JournalError>;
+    fn reopen_conflict_step(
+        &mut self,
+        _operation_id: &str,
+        _step_id: &str,
+        _updated_at: i64,
+    ) -> Result<StepRecord, JournalError> {
+        Err(JournalError::Unavailable)
+    }
     fn finish_worktree_step(
         &mut self,
         _result: &StepResultUpdate,
@@ -130,7 +138,7 @@ pub trait ExecutionStore: Journal {
     ) -> Result<(), JournalError>;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionStep {
     pub id: String,
     pub effect: String,
@@ -138,13 +146,16 @@ pub struct ExecutionStep {
     pub depends_on: Vec<String>,
     pub guards: Vec<String>,
     pub resources: Vec<String>,
+    pub strategy: Option<String>,
+    pub protected_target: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionPlan {
     pub operation_id: String,
     pub repository_id: String,
     pub action: String,
+    pub source: String,
     pub target: String,
     pub worktree: String,
     pub policy_digest: String,
@@ -152,6 +163,9 @@ pub struct ExecutionPlan {
     pub binding_digest: String,
     pub expected_refs: BTreeMap<String, Option<String>>,
     pub steps: Vec<ExecutionStep>,
+    pub strategy: Option<String>,
+    pub protected_targets: Vec<String>,
+    pub message: Option<String>,
 }
 
 impl ExecutionPlan {
@@ -159,6 +173,15 @@ impl ExecutionPlan {
         operation_id: &str,
         repository_id: &str,
         plan: &workflow::Plan,
+    ) -> Result<Self, ExecutionError> {
+        Self::from_workflow_details(operation_id, repository_id, plan, None)
+    }
+
+    pub fn from_workflow_details(
+        operation_id: &str,
+        repository_id: &str,
+        plan: &workflow::Plan,
+        message: Option<&str>,
     ) -> Result<Self, ExecutionError> {
         let worktree = plan.worktree.to_string_lossy().into_owned();
         let expected_refs = plan
@@ -189,18 +212,27 @@ impl ExecutionPlan {
                     &step.branch,
                     &worktree,
                     plan.remote.as_deref(),
+                    (!plan.source.is_empty()).then_some(plan.source.as_str()),
                 ),
+                strategy: step.strategy.map(|strategy| strategy.name().to_owned()),
+                protected_target: plan.protected_targets.contains(&step.branch),
             })
             .collect();
-        Self::new(
+        Self::build(
             operation_id,
             repository_id,
             &plan.action,
+            &plan.source,
             &plan.target,
             &worktree,
             &plan.policy_digest,
             expected_refs,
             steps,
+            plan.merge
+                .as_ref()
+                .map(|merge| merge.strategy.name().to_owned()),
+            plan.protected_targets.clone(),
+            message.map(str::to_owned),
         )
     }
 
@@ -214,6 +246,37 @@ impl ExecutionPlan {
         policy_digest: &str,
         expected_refs: BTreeMap<String, Option<String>>,
         steps: Vec<ExecutionStep>,
+    ) -> Result<Self, ExecutionError> {
+        Self::build(
+            operation_id,
+            repository_id,
+            action,
+            "",
+            target,
+            worktree,
+            policy_digest,
+            expected_refs,
+            steps,
+            None,
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        operation_id: &str,
+        repository_id: &str,
+        action: &str,
+        source: &str,
+        target: &str,
+        worktree: &str,
+        policy_digest: &str,
+        expected_refs: BTreeMap<String, Option<String>>,
+        steps: Vec<ExecutionStep>,
+        strategy: Option<String>,
+        protected_targets: Vec<String>,
+        message: Option<String>,
     ) -> Result<Self, ExecutionError> {
         require_text(operation_id, "operation_id")?;
         require_text(repository_id, "repository_id")?;
@@ -251,10 +314,18 @@ impl ExecutionPlan {
         let mut fields = vec![
             "arlott-plan-v1".to_owned(),
             action.to_owned(),
+            source.to_owned(),
             target.to_owned(),
             worktree.to_owned(),
             policy_digest.to_owned(),
         ];
+        fields.extend(message.iter().map(|message| format!("message:{message}")));
+        for branch in &protected_targets {
+            fields.push(format!("protected:{branch}"));
+        }
+        if let Some(strategy) = &strategy {
+            fields.push(format!("merge-strategy:{strategy}"));
+        }
         for (branch, current) in &expected_refs {
             fields.push("ref".to_owned());
             fields.push(branch.clone());
@@ -271,6 +342,18 @@ impl ExecutionPlan {
             fields.push(format!("dependencies:{}", step.depends_on.join(",")));
             fields.push(format!("guards:{}", step.guards.join(",")));
             fields.push(format!("resources:{}", step.resources.join(",")));
+            fields.push(format!(
+                "strategy:{}",
+                step.strategy.as_deref().unwrap_or("none")
+            ));
+            fields.push(format!(
+                "protected-target:{}",
+                if step.protected_target {
+                    "true"
+                } else {
+                    "false"
+                }
+            ));
         }
         let plan_digest = digest_fields(&fields);
         let binding_digest = digest_fields([
@@ -286,6 +369,7 @@ impl ExecutionPlan {
             operation_id: operation_id.to_owned(),
             repository_id: repository_id.to_owned(),
             action: action.to_owned(),
+            source: source.to_owned(),
             target: target.to_owned(),
             worktree: worktree.to_owned(),
             policy_digest: policy_digest.to_owned(),
@@ -293,6 +377,9 @@ impl ExecutionPlan {
             binding_digest,
             expected_refs,
             steps: normalized,
+            strategy,
+            protected_targets,
+            message,
         })
     }
 
@@ -310,8 +397,44 @@ impl ExecutionPlan {
             step.effect.as_str(),
             step.branch.as_str(),
             expected,
+            step.strategy.as_deref().unwrap_or("none"),
+            if step.protected_target {
+                "protected"
+            } else {
+                "unprotected"
+            },
+            self.source.as_str(),
+            self.message.as_deref().unwrap_or(""),
         ])
     }
+}
+
+/// Derive a fresh operation attempt while retaining exact approval replay.
+pub fn bind_operation_attempt(
+    plan: &mut ExecutionPlan,
+    repository_id: &str,
+    attempt: Option<&str>,
+) -> Result<(), ExecutionError> {
+    require_text(repository_id, "repository_id")?;
+    let operation = match attempt {
+        Some(attempt) => digest_fields([
+            "arlott-workflow-operation-v1",
+            repository_id,
+            plan.plan_digest.as_str(),
+            attempt,
+        ]),
+        None => digest_fields([
+            "arlott-workflow-operation-v1",
+            repository_id,
+            plan.plan_digest.as_str(),
+        ]),
+    };
+    plan.operation_id = operation.clone();
+    plan.binding_digest = match attempt {
+        Some(attempt) => format!("{attempt}.{operation}"),
+        None => operation,
+    };
+    Ok(())
 }
 
 fn workflow_resources(
@@ -319,16 +442,28 @@ fn workflow_resources(
     branch: &str,
     worktree: &str,
     remote: Option<&str>,
+    source: Option<&str>,
 ) -> Vec<String> {
     let mut resources = vec![format!("ref:{branch}")];
-    if let Effect::Builtin(
-        WorkflowStep::CheckoutBranch
-        | WorkflowStep::Commit
-        | WorkflowStep::Merge
-        | WorkflowStep::BackMerge
-        | WorkflowStep::CherryPick,
-    ) = effect
+    if let Some(source) = source
+        && matches!(
+            effect,
+            Effect::Builtin(WorkflowStep::Merge | WorkflowStep::BackMerge) | Effect::Sync
+        )
     {
+        resources.push(format!("ref:{source}"));
+    }
+    if matches!(
+        effect,
+        Effect::Sync
+            | Effect::Builtin(
+                WorkflowStep::CheckoutBranch
+                    | WorkflowStep::Commit
+                    | WorkflowStep::Merge
+                    | WorkflowStep::BackMerge
+                    | WorkflowStep::CherryPick
+            )
+    ) {
         resources.push(format!("worktree:{worktree}"));
     }
     if let Some(remote) = remote
@@ -357,6 +492,8 @@ pub struct PreviewStep {
     pub depends_on: Vec<String>,
     pub guards: Vec<String>,
     pub resources: Vec<String>,
+    pub strategy: Option<String>,
+    pub protected_target: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -386,6 +523,8 @@ pub fn preview(plan: &ExecutionPlan) -> PlanPreview {
                 depends_on: step.depends_on.clone(),
                 guards: step.guards.clone(),
                 resources: step.resources.clone(),
+                strategy: step.strategy.clone(),
+                protected_target: step.protected_target,
             })
             .collect(),
     }
@@ -545,6 +684,14 @@ pub struct EffectIntent {
     pub target: String,
     pub expected_before: Option<String>,
     pub intended_after: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub strategy: Option<String>,
+    #[serde(default)]
+    pub protected_target: bool,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -933,6 +1080,10 @@ fn run_step<S: ExecutionStore, E: LocalEffects, C: Cancellation + ?Sized>(
                 target: draft.target,
                 expected_before: draft.expected_before,
                 intended_after: draft.intended_after,
+                source: plan.source.clone(),
+                strategy: step.strategy.clone(),
+                protected_target: step.protected_target,
+                message: plan.message.clone(),
             };
             let intent_json = serde_json::to_string(&intent)
                 .map_err(|_| ExecutionError::InvalidJournal("cannot encode effect intent"))?;
@@ -958,6 +1109,10 @@ fn run_step<S: ExecutionStore, E: LocalEffects, C: Cancellation + ?Sized>(
                 || intent.step_id != step.id
                 || intent.effect_key != effect_key
                 || intent.action != step.effect
+                || intent.source != plan.source
+                || intent.strategy != step.strategy
+                || intent.protected_target != step.protected_target
+                || intent.message != plan.message
             {
                 return Err(ExecutionError::InvalidJournal(
                     "stored intent does not match the plan",

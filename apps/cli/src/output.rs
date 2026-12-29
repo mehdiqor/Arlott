@@ -475,6 +475,10 @@ impl Diagnostic {
                 "workflow.remote_required",
                 "Select one configured remote with --remote NAME.",
             ),
+            Error::ProtectedTarget => (
+                "workflow.protected_target",
+                "Protected branches cannot be changed locally. Choose an unprotected target or use a review-based merge route.",
+            ),
             _ => (
                 "workflow.invalid_graph",
                 "Review the role matchers, merge policy and transition definitions.",

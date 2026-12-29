@@ -77,10 +77,32 @@ pub(crate) async fn run(
     timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<Output, ProcessError> {
-    let (status, stdout, stderr) = run_with(
+    run_env(
         executable,
         directory,
         args,
+        &[],
+        input,
+        timeout,
+        cancellation,
+    )
+    .await
+}
+
+pub(crate) async fn run_env(
+    executable: &OsStr,
+    directory: &Path,
+    args: &[&OsStr],
+    env: &[(&OsStr, &OsStr)],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+) -> Result<Output, ProcessError> {
+    let (status, stdout, stderr) = run_with_env(
+        executable,
+        directory,
+        args,
+        env,
         input.is_some(),
         timeout,
         cancellation,
@@ -107,6 +129,33 @@ pub(crate) async fn run_with<T, E>(
     executable: &OsStr,
     directory: &Path,
     args: &[&OsStr],
+    pipe_input: bool,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+    exchange: impl for<'a> AsyncFnOnce(Option<ChildStdin>, &'a mut ChildStdout) -> Result<T, E>,
+) -> Result<(ExitStatus, T, Vec<u8>), E>
+where
+    E: From<ProcessError>,
+{
+    run_with_env(
+        executable,
+        directory,
+        args,
+        &[],
+        pipe_input,
+        timeout,
+        cancellation,
+        exchange,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_with_env<T, E>(
+    executable: &OsStr,
+    directory: &Path,
+    args: &[&OsStr],
+    env: &[(&OsStr, &OsStr)],
     pipe_input: bool,
     timeout: Duration,
     cancellation: &CancellationToken,
@@ -143,6 +192,9 @@ where
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
+    for (name, value) in env {
+        command.env(name, value);
+    }
 
     command.kill_on_drop(true);
     let child = command
