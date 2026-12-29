@@ -1,7 +1,42 @@
 {
   "identifier": "workspace",
   "description": "Repository operations scoped to a native workspace window",
-  "windows": ["main", "repo-*"],
+  "windows": [
+    "main",
+    "repo-*"
+  ],
   "local": true,
-  "permissions": ["allow-choose-repository", "allow-refresh-repository", "allow-new-workspace", "allow-graph-open", "allow-graph-cancel", "allow-graph-window", "allow-graph-locate", "allow-graph-details"]
+  "permissions": [
+    "allow-choose-repository",
+    "allow-refresh-repository",
+    "allow-new-workspace",
+    "allow-graph-open",
+    "allow-graph-cancel",
+    "allow-graph-window",
+    "allow-graph-locate",
+    "allow-graph-details",
+    "allow-workspace-bind-path",
+    "allow-workspace-changes",
+    "allow-workspace-diff",
+    "allow-workspace-conflict",
+    "allow-workspace-blame",
+    "allow-workspace-file-history",
+    "allow-workspace-history",
+    "allow-workspace-advanced",
+    "allow-workspace-rebase-commits",
+    "allow-workspace-rebase-simulate",
+    "allow-workspace-stage-selection",
+    "allow-workspace-stage-file",
+    "allow-workspace-commit",
+    "allow-workspace-cherry-pick",
+    "allow-workspace-revert",
+    "allow-workspace-stash-apply",
+    "allow-workspace-rebase",
+    "allow-workspace-resolve-conflict",
+    "allow-workspace-operation",
+    "allow-workspace-tag",
+    "allow-workspace-remote",
+    "allow-workspace-submodule-update",
+    "allow-workspace-history-move"
+  ]
 }

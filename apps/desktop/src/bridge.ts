@@ -49,6 +49,17 @@ const messages = {
   invalidGraphQuery: "Check the filter, revision or date range and try again.",
   graphLimit: "This graph request exceeds the local limit. Use a narrower filter.",
   graphTimeout: "Git history took too long to read. Refresh to retry.",
+  planChanged: "The repository changed after the preview. Preview the action again.",
+  conflict: "Another Git operation is in progress. Resolve or abort it first.",
+  stateUnavailable: "The local operation journal is unavailable. Try again.",
+  unavailable: "The Git operation could not be completed. Check access and try again.",
+  invalidInput: "Check the request details and try again.",
+  confirmationRequired: "Confirm the binary conflict decision before resolving.",
+  unresolvedConflicts: "Resolve all conflicts before continuing.",
+  dirtyWorktree: "Commit, stash or discard local changes before this operation.",
+  busy: "Another operation is in progress. Wait for it to finish.",
+  binaryDiff: "Binary files can only be staged or unstaged as a whole file.",
+  largeDiff: "Large diffs cannot be staged line by line. Stage the whole file instead.",
 } as const;
 
 export function describeError(error: unknown) {

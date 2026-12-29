@@ -23,12 +23,23 @@ pub(crate) enum BridgeError {
     InvalidGraphQuery,
     GraphLimit,
     GraphTimeout,
+    PlanChanged,
+    Conflict,
+    StateUnavailable,
+    Unavailable,
+    InvalidInput,
+    ConfirmationRequired,
+    UnresolvedConflicts,
+    DirtyWorktree,
+    Busy,
+    BinaryDiff,
+    LargeDiff,
 }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RepositoryView {
-    handle: String,
+    pub(crate) handle: String,
     name: String,
     worktree: Option<String>,
     git_directory: String,
@@ -132,12 +143,28 @@ struct Window {
     selection: Option<Selection>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UndoRecord {
+    pub(crate) branch: Option<String>,
+    pub(crate) before: String,
+    pub(crate) after: String,
+    pub(crate) label: String,
+}
+
+#[derive(Default)]
+pub(crate) struct UndoHistory {
+    pub(crate) undo: Vec<UndoRecord>,
+    pub(crate) redo: Vec<UndoRecord>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Binding {
     handle: String,
     pub(crate) location: RepositoryLocation,
     pub(crate) cancellation: CancellationToken,
     pub(crate) graph: Arc<Mutex<GraphSlot>>,
+    pub(crate) history: Arc<Mutex<UndoHistory>>,
 }
 
 #[derive(Clone)]
@@ -202,6 +229,15 @@ impl Repositories {
             return Err(BridgeError::StaleHandle);
         }
         let snapshot = read(&path, &selection.cancellation).await;
+        self.publish(label, selection, snapshot)
+    }
+
+    fn publish(
+        &self,
+        label: &str,
+        selection: Selection,
+        snapshot: Result<RepositorySnapshot, BridgeError>,
+    ) -> Result<RepositoryView, BridgeError> {
         let mut state = self.lock()?;
         let window = state
             .windows
@@ -222,11 +258,52 @@ impl Repositories {
             location: snapshot.location.clone(),
             cancellation: CancellationToken::new(),
             graph: Arc::default(),
+            history: Arc::default(),
         };
         if let Some(previous) = window.binding.replace(binding) {
             previous.cancellation.cancel();
         }
         Ok(RepositoryView::from_snapshot(handle, snapshot))
+    }
+
+    pub(crate) async fn switch_worktree(
+        &self,
+        label: &str,
+        handle: &str,
+        path: PathBuf,
+    ) -> Result<RepositoryView, BridgeError> {
+        let binding = self.binding(label, handle)?;
+        let selection = self.select(label)?;
+        let current = read(
+            binding.location.command_directory(),
+            &selection.cancellation,
+        )
+        .await?;
+        if current.location != binding.location
+            || !current
+                .worktrees
+                .iter()
+                .any(|entry| entry.path == path && !entry.prunable)
+        {
+            return Err(BridgeError::ChangedRepository);
+        }
+        let target = read(&path, &selection.cancellation).await?;
+        if target.location.common_dir != binding.location.common_dir
+            || target.location.worktree.as_ref() != Some(&path)
+        {
+            return Err(BridgeError::ChangedRepository);
+        }
+        self.binding(label, handle)?;
+        self.publish(label, selection, Ok(target))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn bind_path(
+        &self,
+        label: &str,
+        path: PathBuf,
+    ) -> Result<RepositoryView, BridgeError> {
+        self.bind(label, self.select(label)?, path).await
     }
 
     pub(crate) async fn refresh(

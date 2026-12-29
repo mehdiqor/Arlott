@@ -263,6 +263,35 @@ impl ExecutionPlan {
         )
     }
 
+    /// Build a plan for a local desktop action whose payload is bound in `message`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_local_action(
+        operation_id: &str,
+        repository_id: &str,
+        action: &str,
+        target: &str,
+        worktree: &str,
+        policy_digest: &str,
+        expected_refs: BTreeMap<String, Option<String>>,
+        steps: Vec<ExecutionStep>,
+        message: &str,
+    ) -> Result<Self, ExecutionError> {
+        Self::build(
+            operation_id,
+            repository_id,
+            action,
+            "",
+            target,
+            worktree,
+            policy_digest,
+            expected_refs,
+            steps,
+            None,
+            Vec::new(),
+            Some(message.to_owned()),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build(
         operation_id: &str,

@@ -3,6 +3,11 @@ import { createRoot } from "react-dom/client";
 import appIcon from "../src-tauri/icons/icon.png";
 import { describeError, workspaceBridge, type RepositoryView } from "./bridge";
 import { HistoryGraph } from "./HistoryGraph";
+import { ChangesView } from "./ChangesView";
+import { ConflictsView } from "./ConflictsView";
+import { HistoryOpsView } from "./HistoryOpsView";
+import { AdvancedGitView } from "./AdvancedView";
+import { workflowsBridge } from "./workflowsBridge";
 import "./workspace.css";
 
 function branchLabel(head: RepositoryView["head"]) {
@@ -14,7 +19,21 @@ function leaf(path: string) {
   return parts.at(-1) ?? path;
 }
 
-function RepositorySummary({ repository }: { repository: RepositoryView }) {
+type WorkspaceTab = "changes" | "history" | "conflicts" | "operations" | "advanced" | "overview";
+
+const tabs: { id: WorkspaceTab; label: string }[] = [
+  { id: "changes", label: "Changes" },
+  { id: "history", label: "History" },
+  { id: "conflicts", label: "Conflicts" },
+  { id: "operations", label: "History operations" },
+  { id: "advanced", label: "Advanced Git" },
+  { id: "overview", label: "Overview" },
+];
+
+function RepositorySummary({ repository, onSwitchWorktree }: {
+  repository: RepositoryView;
+  onSwitchWorktree: (path: string) => Promise<void>;
+}) {
   return (
     <>
       <section className="repo-heading" aria-label="Current repository">
@@ -72,6 +91,11 @@ function RepositorySummary({ repository }: { repository: RepositoryView }) {
                   worktree.prunable ? "Prunable" : null,
                 ].filter(Boolean).join(", ")}
               </span>
+              {!worktree.active && !worktree.prunable && (
+                <button type="button" onClick={() => void onSwitchWorktree(worktree.path)}>
+                  Switch to {leaf(worktree.path)}
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -80,16 +104,43 @@ function RepositorySummary({ repository }: { repository: RepositoryView }) {
   );
 }
 
-function RepositoryWorkspace({ repository }: { repository: RepositoryView }) {
-  const [history, showHistory] = useState(true);
+function RepositoryWorkspace({ repository, onSwitchWorktree, onRepositoryChanged }: {
+  repository: RepositoryView;
+  onSwitchWorktree: (path: string) => Promise<void>;
+  onRepositoryChanged: () => Promise<void>;
+}) {
+  const [tab, setTab] = useState<WorkspaceTab>("history");
+  const [revision, setRevision] = useState(0);
+  const changed = useCallback(async () => {
+    setRevision((value) => value + 1);
+    await onRepositoryChanged();
+  }, [onRepositoryChanged]);
   return (
     <>
       <nav className="repository-tabs" aria-label="Repository views">
-        <button type="button" aria-pressed={history} onClick={() => showHistory(true)}>History</button>
-        <button type="button" aria-pressed={!history} onClick={() => showHistory(false)}>Overview</button>
+        {tabs.map((entry) => (
+          <button type="button" key={entry.id} aria-pressed={tab === entry.id} onClick={() => setTab(entry.id)}>
+            {entry.label}
+          </button>
+        ))}
       </nav>
-      <div hidden={!history}><HistoryGraph repository={repository} /></div>
-      <div hidden={history}><RepositorySummary repository={repository} /></div>
+      {tab === "changes" && (
+        <ChangesView repository={repository} revision={revision} onChanged={changed}
+          onOpenConflicts={() => setTab("conflicts")} />
+      )}
+      {tab === "history" && <HistoryGraph repository={repository} />}
+      {tab === "conflicts" && (
+        <ConflictsView repository={repository} revision={revision} onChanged={changed} />
+      )}
+      {tab === "operations" && (
+        <HistoryOpsView repository={repository} revision={revision} onChanged={changed} />
+      )}
+      {tab === "advanced" && (
+        <AdvancedGitView repository={repository} revision={revision} onChanged={changed} />
+      )}
+      {tab === "overview" && (
+        <RepositorySummary repository={repository} onSwitchWorktree={onSwitchWorktree} />
+      )}
     </>
   );
 }
@@ -141,6 +192,31 @@ function Workspace() {
       setError(describeError(failure));
     }
   }, []);
+
+  const refreshQuietly = useCallback(async () => {
+    const current = repository;
+    if (!current) return;
+    try {
+      const refreshed = await workspaceBridge.refresh(current.handle);
+      setRepository((latest) => latest?.handle === refreshed.handle ? refreshed : latest);
+    } catch {
+      // The mutation already reported its outcome; a later explicit refresh can retry.
+    }
+  }, [repository]);
+
+  const switchWorktree = useCallback(async (path: string) => {
+    setBusy("refresh");
+    setError(null);
+    try {
+      if (!repository) return;
+      const bound = await workflowsBridge.bindPath(repository.handle, path);
+      setRepository(bound);
+    } catch (failure) {
+      setError(describeError(failure));
+    } finally {
+      setBusy(null);
+    }
+  }, [repository]);
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
@@ -199,7 +275,10 @@ function Workspace() {
         </aside>
         <main aria-busy={busy !== null} className={repository ? "repository" : "repository empty"}>
           {error && <p role="alert" className="error">{error}</p>}
-          {repository ? <RepositoryWorkspace key={repository.handle} repository={repository} /> : (
+          {repository ? (
+            <RepositoryWorkspace key={repository.handle} repository={repository}
+              onSwitchWorktree={switchWorktree} onRepositoryChanged={refreshQuietly} />
+          ) : (
             <section className="welcome">
               <span className="branch-glyph" aria-hidden />
               <h1>Open a Git repository</h1>

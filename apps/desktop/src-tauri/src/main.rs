@@ -2,6 +2,7 @@
 
 mod graph;
 mod repositories;
+mod workflows;
 
 use repositories::{BridgeError, Repositories, RepositoryView};
 use tauri::{Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -89,7 +90,30 @@ fn main() {
             graph::graph_cancel,
             graph::graph_window,
             graph::graph_locate,
-            graph::graph_details
+            graph::graph_details,
+            workflows::workspace_bind_path,
+            workflows::workspace_changes,
+            workflows::workspace_diff,
+            workflows::workspace_conflict,
+            workflows::workspace_blame,
+            workflows::workspace_file_history,
+            workflows::workspace_history,
+            workflows::workspace_advanced,
+            workflows::workspace_rebase_commits,
+            workflows::workspace_rebase_simulate,
+            workflows::workspace_stage_selection,
+            workflows::workspace_stage_file,
+            workflows::workspace_commit,
+            workflows::workspace_cherry_pick,
+            workflows::workspace_revert,
+            workflows::workspace_stash_apply,
+            workflows::workspace_rebase,
+            workflows::workspace_resolve_conflict,
+            workflows::workspace_operation,
+            workflows::workspace_tag,
+            workflows::workspace_remote,
+            workflows::workspace_submodule_update,
+            workflows::workspace_history_move
         ])
         .run(tauri::generate_context!())
         .expect("run Arlott Desktop");

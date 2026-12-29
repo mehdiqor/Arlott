@@ -1,0 +1,27 @@
+# Bind desktop operations to a checkout and its observed state
+
+**Status** · Verified locally on macOS ARM64
+
+**Reviewed** · 2026-12-29
+
+**Area and references** · R18, T36, [desktop journeys](../DESKTOP.md), [window bindings](window-scoped-desktop-sessions.md)
+
+## Context
+
+Two branches can point to the same commit. A path such as `*.txt` can be a literal filename. Resolving a conflict by writing through a symbolic link can modify a file outside the selected checkout.
+
+## Evidence
+
+The [native fixtures](../../apps/desktop/src-tauri/src/workflows.rs) exercise a branch switch between preview and undo, a literal wildcard, a symlink ancestor, stale partial patches, a real SSH signature using a disposable key, rename history and rename/delete resolution. The [React tests](../../apps/desktop/tests/workflows.spec.ts) use a simulated Tauri bridge.
+
+## Decision and rationale
+
+Pin symbolic HEAD in approvals and undo history. Use literal path arguments and reject symbolic links before direct file access. Require the current window handle and a registered worktree with the same common directory before switching. Bind submodule approvals to configuration, index and module state because even a nonrecursive initialization may fetch.
+
+## Consequences and verification
+
+Run `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features custom-protocol` and run `npm run build` and `npm test` from the desktop directory. All 16 native and seven browser tests passed locally. Browser fixtures cannot qualify the OS WebView matrix or a live network.
+
+## Revisit when
+
+Recheck these guards for T37 and repeat native qualification on all T30 targets. File metadata checks alone cannot exclude concurrent path replacement by another process.

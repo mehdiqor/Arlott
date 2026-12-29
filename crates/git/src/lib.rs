@@ -1,8 +1,13 @@
 //! Read-only repository inspection and guarded Git mutations.
 
+pub mod advanced;
+pub mod blame;
+pub mod changes;
+pub mod desktop;
 mod graph;
 mod graph_queries;
 mod history;
+pub mod history_ops;
 mod hooks;
 mod process;
 mod release;
@@ -288,7 +293,31 @@ impl Git {
         args: &[&OsStr],
         cancel: &CancellationToken,
     ) -> Result<process::Output, ProcessError> {
-        process::run(&self.executable, cwd, args, None, self.timeout, cancel).await
+        self.command_os_full(cwd, args, &[], None, cancel).await
+    }
+
+    async fn command_os_full(
+        &self,
+        cwd: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+        cancel: &CancellationToken,
+    ) -> Result<process::Output, ProcessError> {
+        let env: Vec<(&OsStr, &OsStr)> = env
+            .iter()
+            .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+            .collect();
+        process::run_env(
+            &self.executable,
+            cwd,
+            args,
+            &env,
+            input,
+            self.timeout,
+            cancel,
+        )
+        .await
     }
 
     async fn checked(
@@ -307,6 +336,21 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, GitError> {
         Ok(self.command_os(cwd, args, cancel).await?.checked()?)
+    }
+
+    async fn checked_full(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, GitError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        Ok(self
+            .command_os_full(cwd, &args, env, input, cancel)
+            .await?
+            .checked()?)
     }
 }
 
