@@ -13,6 +13,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Review checks | [Bind exceptions to one rule and exact subject](review-exception-boundaries.md) | Verified | R02, R05, T07, L05, L06 |
 | Workflow | [Pin a guarded plan to observed refs and roles](guarded-workflow-plans.md) | Verified | R02, T08, T11 |
 | Trust and credentials | [Bind a grant to current executable and dependency bytes](content-bound-trust.md) | Verified | R11, T09, T11, T16, T38 |
+| Releases | [Preview tags and qualified promotion](release-preview.md) | Release policy and workflow | R06, T31, T32 |
 | Releases | [Select a baseline from reachable tags by precedence](reachable-release-baselines.md) | Verified | R07, T25, T26, T28 |
 | Monorepo | [Compute dependent bumps from pinned version files](pinned-monorepo-dependencies.md) | Verified | R08, T26, T27 |
 | Desktop | [Bind repository handles to their native window](window-scoped-desktop-sessions.md) | Verified | R18, T33 |

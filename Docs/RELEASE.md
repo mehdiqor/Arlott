@@ -1,5 +1,7 @@
 # Version planning and publication
 
+For releases of Arlott itself, see the [product versioning policy](VERSIONING.md).
+
 ## Compute a reproducible plan
 
 1. Pin head, release line, selected projects and configuration digest. Find the latest eligible reachable tag for each namespace by version precedence. Require an initial baseline if none exists. Exclude unrelated lines and prereleases unless explicitly selected.

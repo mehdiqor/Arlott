@@ -1,0 +1,99 @@
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+import zipfile
+
+
+TARGETS = {
+    "x86_64-pc-windows-msvc": ("zip", "arlott.exe"),
+    "aarch64-pc-windows-msvc": ("zip", "arlott.exe"),
+    "x86_64-apple-darwin": ("tar.gz", "arlott"),
+    "aarch64-apple-darwin": ("tar.gz", "arlott"),
+    "x86_64-unknown-linux-gnu": ("tar.gz", "arlott"),
+    "aarch64-unknown-linux-gnu": ("tar.gz", "arlott"),
+}
+LICENSES = ("LICENSE-MIT", "LICENSE-APACHE")
+
+
+def checked_version(tag):
+    if re.fullmatch(r"v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag) is None:
+        raise ValueError(f"Expected a v0.MINOR.PATCH preview tag, received {tag}")
+    version = tag[1:]
+    with Path("Cargo.toml").open("rb") as manifest:
+        declared = tomllib.load(manifest)["workspace"]["package"]["version"]
+    if version != declared:
+        raise ValueError(f"Tag {tag} does not match the workspace version {declared}")
+    return version
+
+
+def smoke_test(binary, version, root):
+    reported = subprocess.check_output([binary, "--version"], text=True).strip()
+    if reported != f"arlott {version}":
+        raise RuntimeError(f"Unexpected executable version: {reported}")
+    subprocess.run([binary, "--help"], check=True, stdout=subprocess.DEVNULL)
+    repository = root / "repository with space"
+    repository.mkdir()
+    subprocess.run(["git", "init", "--initial-branch=main", "--template="], cwd=repository, check=True)
+    output = subprocess.check_output([binary, "validate", "branch", "--json"], cwd=repository)
+    if json.loads(output)["exitCode"] != 0:
+        raise RuntimeError("The archived CLI failed to validate the fixture repository")
+
+
+def package(version, target, output):
+    extension, executable = TARGETS[target]
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+    subprocess.run(
+        ["cargo", "build", "--release", "--locked", "--package", "arlott",
+         "--target", target, "--target-dir", target_dir],
+        check=True,
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    archive_path = output / f"arlott-{version}-{target}.{extension}"
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        payload = root / "payload"
+        payload.mkdir()
+        shutil.copy2(target_dir / target / "release" / executable, payload)
+        for license_file in LICENSES:
+            shutil.copyfile(license_file, payload / license_file)
+        files = (executable, *LICENSES)
+
+        extracted = root / "extracted"
+        if extension == "zip":
+            with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name in files:
+                    archive.write(payload / name, name)
+            with zipfile.ZipFile(archive_path) as archive:
+                archive.extractall(extracted)
+        else:
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for name in files:
+                    archive.add(payload / name, arcname=name)
+            with tarfile.open(archive_path) as archive:
+                archive.extractall(extracted, filter="data")
+
+        for name in LICENSES:
+            if (extracted / name).read_bytes() != Path(name).read_bytes():
+                raise RuntimeError(f"Archive license differs from the checked-out {name}")
+        smoke_test(extracted / executable, version, root)
+    print(archive_path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build and smoke-test an Arlott CLI preview archive.")
+    parser.add_argument("tag")
+    parser.add_argument("target", choices=TARGETS)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    package(checked_version(args.tag), args.target, args.output)
+
+
+if __name__ == "__main__":
+    main()

@@ -2,9 +2,13 @@
 
 **A cross-platform Git client and workflow manager in early development.**
 
-Arlott aims to make the same Git workflow available from a desktop app, a terminal and CI. The first release is being designed around Rust, Tauri, React and TypeScript. This repository contains the design documents and the initial Rust workspace. There is no installable release yet.
+Arlott aims to make the same Git workflow available from a desktop app, a terminal and CI. The workspace uses Rust, Tauri, React and TypeScript.
 
 [Product overview](Docs/PRODUCT.md) · [Roadmap](Docs/ROADMAP.md) · [Implementation checklist](Docs/IMPLEMENTATION-PLAN.md) · [Acceptance criteria](Docs/REQUIREMENTS.md)
+
+## Download the CLI preview
+
+Choose your operating system and CPU on [GitHub Releases](https://github.com/mehdiqor/Arlott/releases). Preview archives include both license texts and a SHA-256 manifest is available for each release. Extract the archive and run `arlott --version`. Install Git to use repository commands. See the [distribution guide](Docs/DISTRIBUTION.md#github-cli-previews) and [versioning policy](Docs/VERSIONING.md).
 
 ## Build the workspace
 

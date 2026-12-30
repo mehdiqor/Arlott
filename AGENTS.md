@@ -26,6 +26,11 @@ When a decision, design rationale, non-obvious constraint, gotcha, failure, work
 - Add the note to [the knowledge index](Docs/knowledge/README.md) and link it from the related roadmap entry or design document. If an existing note covers the same subject, update it. When a decision changes, preserve the reason and link both the superseded and replacement notes.
 - Consult these notes again when debugging, changing an affected module or reviewing a pull request. Correct outdated guidance as part of the change. Use synthetic examples only. Keep credentials, private paths, internal project names, customer content and raw logs out of the repository.
 
+## Release impact
+
+- For each task and commit, classify the release impact as none, patch, minor or major against the published contract and record it in the handoff or pull request.
+- Use the highest impact since the last published tag when preparing a release. Apply the zero-series policy before 1.0. Update version metadata and lockfiles for an authorized release and keep published versions immutable. Follow the [versioning and 1.0 policy](Docs/VERSIONING.md).
+
 ## Engineering boundaries
 
 - Follow [architecture](Docs/ARCHITECTURE.md) and [workspace boundaries](Docs/SOLUTION-STRUCTURE.md). Keep Rust domain rules independent of the UI, storage and providers. Share handlers across CLI, TUI, Desktop and automation.

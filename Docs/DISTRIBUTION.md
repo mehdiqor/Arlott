@@ -12,6 +12,14 @@ These are intended targets. Test WebView prerequisites, Git discovery, SSH agent
 
 Publish approved Rust API and SDK crates before dependent packages. Test `cargo install arlott --locked` in a clean environment with the documented toolchain. Verify direct binaries without a Rust compiler. Provide signed APT and DNF repositories and an Arch package recipe. Validate manager upgrades, removals and architecture matching. Always identify which binary a hook resolves.
 
+## GitHub CLI previews
+
+A zero-series [preview tag](VERSIONING.md#development-releases) runs the [CLI preview workflow](../.github/workflows/preview-release.yml). It builds native CLI ZIPs for Windows and tarballs for macOS and Linux glibc on x64 and ARM64. Linux uses Ubuntu 24.04 runner images. Each job tests the executable from the extracted archive and checks both bundled license texts. The publish job requires the complete matrix and publishes its exact archives with `SHA256SUMS`.
+
+Download the matching asset on [GitHub Releases](https://github.com/mehdiqor/Arlott/releases). Compare the archive's SHA-256 digest with its line in `SHA256SUMS` before extracting. On Linux, use `sha256sum -c SHA256SUMS` when all archives are present. On macOS, use `shasum -a 256 -c SHA256SUMS`. To verify a single download, calculate its digest and compare its entry. On Windows, use `Get-FileHash -Algorithm SHA256 <archive>`. Run `arlott --version` or `.\arlott.exe --version` after extraction.
+
+Preview binaries are unsigned. The qualified 1.0 channel contracts below cover signing, provenance, Desktop installers and package management. The preview workflow applies only to explicit zero-series product tags.
+
 ## Free distribution
 
 Apply the [product model](PRODUCT.md) across all channels. Check that release artifacts expose the same features without an Arlott payment or activation step. Document separately any external services and their credential requirements. Publish original Arlott code under `MIT OR Apache-2.0`.
