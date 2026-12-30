@@ -10,6 +10,6 @@ The workspace already reports version 0.1.0. The first GitHub distribution uses 
 
 ## Consequences and verification
 
-The preview can deliver download links while T31 and T32 qualify stable distribution. The release page lists preview scope. Signed native installers, Desktop bundling, package managers and stable release promotion retain their acceptance checks. A failed matrix job blocks publication of an incomplete set. Existing public artifact bytes remain immutable on retry.
+The preview can deliver download links while T31 and T32 qualify stable distribution. The release page lists preview scope. Signed native installers, Desktop bundling, package managers and stable release promotion retain their acceptance checks. A failed matrix job blocks publication of an incomplete set. A separate build tag can retry the workflow while leaving the product tag and public artifact bytes immutable. The build always checks out the product tag. An Apple Silicon runner can test the Intel package with Rosetta.
 
 Check the tag against the executable version, test the extracted matching binary and inspect both license texts. Verify the GitHub release and asset list after publication. Revisit this decision when signing identities, Desktop bundles and the stable release gates are ready.

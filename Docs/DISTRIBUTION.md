@@ -14,11 +14,11 @@ Publish approved Rust API and SDK crates before dependent packages. Test `cargo 
 
 ## GitHub CLI previews
 
-A zero-series [preview tag](VERSIONING.md#development-releases) runs the [CLI preview workflow](../.github/workflows/preview-release.yml). It builds native CLI ZIPs for Windows and tarballs for macOS and Linux glibc on x64 and ARM64. Linux uses Ubuntu 24.04 runner images. Each job tests the executable from the extracted archive and checks both bundled license texts. The publish job requires the complete matrix and publishes its exact archives with `SHA256SUMS`.
+A zero-series [preview tag](VERSIONING.md#development-releases) runs the [CLI preview workflow](../.github/workflows/preview-release.yml). It builds CLI ZIPs for Windows and tarballs for macOS and Linux glibc on x64 and ARM64. On Apple Silicon runners, the Intel package is smoke-tested with Rosetta. Linux uses Ubuntu 24.04 runner images. Each job tests the executable from the extracted archive and checks both bundled license texts. The publish job requires the complete matrix and publishes its exact archives with `SHA256SUMS`.
 
 Download the matching asset on [GitHub Releases](https://github.com/mehdiqor/Arlott/releases). Compare the archive's SHA-256 digest with its line in `SHA256SUMS` before extracting. On Linux, use `sha256sum -c SHA256SUMS` when all archives are present. On macOS, use `shasum -a 256 -c SHA256SUMS`. To verify a single download, calculate its digest and compare its entry. On Windows, use `Get-FileHash -Algorithm SHA256 <archive>`. Run `arlott --version` or `.\arlott.exe --version` after extraction.
 
-Preview binaries are unsigned. The qualified 1.0 channel contracts below cover signing, provenance, Desktop installers and package management. The preview workflow applies only to explicit zero-series product tags.
+Preview binaries are unsigned. The qualified 1.0 channel contracts below cover signing, provenance, Desktop installers and package management. An operator can retry an unresolved workflow from a main-branch maintenance commit by pushing a build tag such as `release-build/v0.1.0/2`. This checks out the original product tag and publishes that release only if it is still missing. Product tags stay fixed.
 
 ## Free distribution
 

@@ -2,7 +2,7 @@ name: CLI Preview Release
 
 on:
   push:
-    tags: ['v0.*']
+    tags: ['v0.*', 'release-build/v0.*/*']
 
 permissions:
   contents: read
@@ -12,24 +12,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Resolve the immutable product tag
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^(v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+            tag="${BASH_REMATCH[1]}"
+          elif [[ "$GITHUB_REF_NAME" =~ ^release-build/(v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))/[1-9][0-9]*$ ]]; then
+            tag="${BASH_REMATCH[1]}"
+          else
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
         include:
           - { runner: windows-2025, target: x86_64-pc-windows-msvc }
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
-          - { runner: macos-15-intel, target: x86_64-apple-darwin }
-          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-latest, target: x86_64-apple-darwin }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
           - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       TARGET: ${{ matrix.target }}
+      RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ needs.resolve.outputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -37,11 +58,18 @@ jobs:
           python-version: '3.13'
       - name: Confirm published main history
         run: git merge-base --is-ancestor HEAD origin/main
+      - name: Enable the macOS Intel smoke test
+        if: matrix.target == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          if [[ "$(uname -m)" == arm64 ]] && ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
       - name: Build and verify the archive
         shell: bash
         run: |
           rustup target add "$TARGET"
-          python scripts/package-preview.py "$GITHUB_REF_NAME" "$TARGET" --output preview
+          python scripts/package-preview.py "$RELEASE_TAG" "$TARGET" --output preview
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: preview-${{ matrix.target }}
@@ -49,7 +77,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: package
+    needs: [resolve, package]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -63,6 +91,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           cd preview
@@ -70,17 +99,17 @@ jobs:
           for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             extension=tar.gz
             if [[ "$target" == *windows* ]]; then extension=zip; fi
-            archives+=("arlott-${GITHUB_REF_NAME#v}-$target.$extension")
+            archives+=("arlott-${RELEASE_TAG#v}-$target.$extension")
           done
           sha256sum "${archives[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat > RELEASE_NOTES.md <<'EOF'
           Early-development Arlott CLI for Windows, macOS, and Linux glibc on x64 and ARM64.
 
-          Download the archive matching your operating system and CPU. Verify it against SHA256SUMS, extract it, and run arlott --version. Git is required for repository commands. The Linux binaries were built on Ubuntu 24.04.
+          Download the archive matching your operating system and CPU. Verify it against SHA256SUMS, extract it, and run arlott --version. Git is required for repository commands. The Linux binaries were built on Ubuntu 24.04. A macOS Intel archive can be built and smoke-tested with Rosetta on an Apple Silicon runner.
 
           This is a CLI preview. The executables are unsigned. The 1.0 distribution qualification covers signed installers, Desktop, and package managers. See the repository's distribution and versioning guides for the release scope and upgrade policy.
           EOF
-          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS \
+          gh release create "$RELEASE_TAG" "${archives[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
-            --title "Arlott $GITHUB_REF_NAME CLI Preview" --notes "$(cat RELEASE_NOTES.md)" --generate-notes
+            --title "Arlott $RELEASE_TAG CLI Preview" --notes "$(cat RELEASE_NOTES.md)" --generate-notes
