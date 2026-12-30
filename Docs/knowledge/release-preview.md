@@ -1,6 +1,6 @@
 # Separate zero-series CLI downloads from stable distribution qualification
 
-**Status** · Release policy and workflow
+**Status** · Verified public release and downloads
 
 **Area and references** · R06, R17, T31, T32, [product versioning](../VERSIONING.md), [distribution](../DISTRIBUTION.md), [CI workflow](../../.github/workflows/preview-release.yml)
 
@@ -12,4 +12,4 @@ The workspace already reports version 0.1.0. The first GitHub distribution uses 
 
 The preview can deliver download links while T31 and T32 qualify stable distribution. The release page lists preview scope. Signed native installers, Desktop bundling, package managers and stable release promotion retain their acceptance checks. A failed matrix job blocks publication of an incomplete set. An explicit main-branch request or separate build tag can retry the workflow while leaving the product tag and public artifact bytes immutable. The build always checks out the product tag. An Apple Silicon runner can test the Intel package with Rosetta.
 
-Check the tag against the executable version, test the extracted matching binary and inspect both license texts. Verify the GitHub release and asset list after publication. Revisit this decision when signing identities, Desktop bundles and the stable release gates are ready.
+The [v0.1.0 release](https://github.com/mehdiqor/Arlott/releases/tag/v0.1.0) was published by the [explicit main-branch workflow](https://github.com/mehdiqor/Arlott/actions/runs/52735588840) from the existing product tag. The six target jobs verified their extracted binaries and bundled license texts. Downloading all six public assets confirmed their sizes and SHA-256 digests against the published manifest. The tagged source is unchanged. Revisit this decision when signing identities, Desktop bundles and the stable release gates are ready.
