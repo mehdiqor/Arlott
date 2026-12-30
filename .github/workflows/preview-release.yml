@@ -2,6 +2,8 @@ name: CLI Preview Release
 
 on:
   push:
+    branches: ['main']
+    paths: ['.github/preview-release.request']
     tags: ['v0.*', 'release-build/v0.*/*']
 
 permissions:
@@ -17,13 +19,21 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.ref_type == 'branch'
+        with:
+          persist-credentials: false
       - name: Resolve the immutable product tag
         id: version
         shell: bash
         run: |
-          if [[ "$GITHUB_REF_NAME" =~ ^(v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+          request="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            request="$(cat .github/preview-release.request)"
+          fi
+          if [[ "$request" =~ ^(v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
             tag="${BASH_REMATCH[1]}"
-          elif [[ "$GITHUB_REF_NAME" =~ ^release-build/(v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))/[1-9][0-9]*$ ]]; then
+          elif [[ "$request" =~ ^release-build/(v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))/[1-9][0-9]*$ ]]; then
             tag="${BASH_REMATCH[1]}"
           else
             exit 1
@@ -103,6 +113,14 @@ jobs:
           done
           sha256sum "${archives[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
+          if existing="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null)" &&
+             [[ "$(jq -r .isDraft <<< "$existing")" == false ]]; then
+            for asset in "${archives[@]}" SHA256SUMS; do
+              jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' <<< "$existing" >/dev/null
+            done
+            echo "All expected assets are already published for $RELEASE_TAG."
+            exit 0
+          fi
           cat > RELEASE_NOTES.md <<'EOF'
           Early-development Arlott CLI for Windows, macOS, and Linux glibc on x64 and ARM64.
 

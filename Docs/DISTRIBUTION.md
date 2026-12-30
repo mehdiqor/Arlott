@@ -18,7 +18,7 @@ A zero-series [preview tag](VERSIONING.md#development-releases) runs the [CLI pr
 
 Download the matching asset on [GitHub Releases](https://github.com/mehdiqor/Arlott/releases). Compare the archive's SHA-256 digest with its line in `SHA256SUMS` before extracting. On Linux, use `sha256sum -c SHA256SUMS` when all archives are present. On macOS, use `shasum -a 256 -c SHA256SUMS`. To verify a single download, calculate its digest and compare its entry. On Windows, use `Get-FileHash -Algorithm SHA256 <archive>`. Run `arlott --version` or `.\arlott.exe --version` after extraction.
 
-Preview binaries are unsigned. The qualified 1.0 channel contracts below cover signing, provenance, Desktop installers and package management. An operator can retry an unresolved workflow from a main-branch maintenance commit by pushing a build tag such as `release-build/v0.1.0/2`. This checks out the original product tag and publishes that release only if it is still missing. Product tags stay fixed.
+Preview binaries are unsigned. The qualified 1.0 channel contracts below cover signing, provenance, Desktop installers and package management. An operator can retry an unresolved workflow by submitting the product tag in [.github/preview-release.request](../.github/preview-release.request) on the main branch or by pushing a build tag such as `release-build/v0.1.0/2`. This checks out the original product tag and publishes that release only if it is still missing. Product tags stay fixed.
 
 ## Free distribution
 
