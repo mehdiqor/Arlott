@@ -135,15 +135,21 @@ impl Fixture {
         }
     }
 
-    fn arlott_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_arlott"))
+    fn arlott_command(&self, cwd: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arlott"));
+        command
             .current_dir(cwd)
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
             .env("XDG_CONFIG_HOME", &self.root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn arlott_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.arlott_command(cwd)
             .args(args)
             .output()
             .expect("run Arlott")
@@ -323,6 +329,239 @@ fn local_install_is_idempotent_chains_hooks_and_uninstalls() {
         ["pre-commit", "pre-commit", "pre-commit"],
         "uninstall restores the pre-existing default hook"
     );
+}
+
+#[test]
+fn interrupted_removals_keep_hooks_active_then_resume_in_each_scope() {
+    for (scope, scope_flag, install_args, config_lock, base) in [
+        (
+            "local",
+            "--local",
+            &["hooks", "install", "--json"][..],
+            ".git/config.lock",
+            ".git/arlott",
+        ),
+        (
+            "worktree",
+            "--worktree",
+            &["hooks", "install", "--worktree", "--json"][..],
+            ".git/config.worktree.lock",
+            ".git/arlott/worktree",
+        ),
+        (
+            "global",
+            "--global",
+            &["hooks", "install", "--global", "--consent-global", "--json"][..],
+            "../.gitconfig.lock",
+            "../arlott",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.git_ok(&["config", "extensions.worktreeConfig", "true"]);
+        fixture.commit_file("base.txt", "base\n");
+        let prior = fixture.repository.join("prior hooks");
+        let log = fixture.repository.join("hook.log");
+        write_hook(&prior, "pre-commit", &append_hook_script(&log, scope));
+        let prior_path = path_slash(&prior);
+        fixture.git_ok(&["config", scope_flag, "core.hooksPath", &prior_path]);
+        json(&fixture.arlott(install_args), 0);
+        let base = fixture.repository.join(base);
+        let pending = base.join("hook-removal.json");
+        let wrapper = base.join("hooks/pre-commit");
+        let bytes = fs::read(&wrapper).expect("dispatcher bytes");
+
+        let config_lock = fixture.repository.join(config_lock);
+        fs::write(&config_lock, []).expect("simulate competing Git config writer");
+        let mut uninstall = vec!["hooks", "uninstall", "--json"];
+        if scope != "local" {
+            uninstall.push(scope_flag);
+        }
+        let failed = fixture.arlott(&uninstall);
+        assert!(!failed.status.success(), "locked Git config in {scope}");
+        assert!(pending.is_file(), "{scope} removal keeps durable intent");
+        assert!(!base.join("hook-installation.json").exists());
+        assert_eq!(fs::read(&wrapper).expect("active wrapper"), bytes);
+        fs::remove_file(config_lock).expect("release Git config lock");
+        fixture.commit_file("during.txt", "during\n");
+        assert_eq!(log_lines(&log), [scope]);
+
+        let doctor = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+        assert_eq!(doctor["data"][scope]["state"], "ownership-conflict");
+        assert_eq!(doctor["findings"][0]["ruleId"], "hook.removal_pending");
+        assert_eq!(doctor["data"]["repair"], Value::Null);
+        let blocked = json(&fixture.arlott(install_args), 6);
+        assert_eq!(blocked["diagnostics"][0]["key"], "hooks.ownership_conflict");
+
+        // Recreate the state after Git restored the setting and one wrapper was removed.
+        fixture.git_ok(&["config", scope_flag, "core.hooksPath", &prior_path]);
+        fs::remove_file(base.join("hooks/commit-msg")).expect("partially remove the dispatcher");
+        let removed = json(&fixture.arlott(&uninstall), 0);
+        assert_eq!(removed["data"]["removed"], true);
+        assert_eq!(removed["data"]["restoredHooksPath"], prior_path);
+        assert!(!base.exists());
+        assert_eq!(
+            json(&fixture.arlott(&uninstall), 0)["data"]["removed"],
+            false
+        );
+        fixture.commit_file("after.txt", "after\n");
+        assert_eq!(log_lines(&log), [scope, scope]);
+    }
+}
+
+#[test]
+fn uninstall_refuses_a_competing_arlott_hook_mutation() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.repository.join(".git/arlott-hooks.lock"))
+        .expect("hook mutation lock");
+    lock.try_lock().expect("lock hook mutations");
+    let configured = fixture.local_hooks_path().expect("installed setting");
+    let base = fixture.repository.join(".git/arlott");
+
+    let blocked = json(&fixture.arlott(&["hooks", "uninstall", "--json"]), 6);
+
+    assert_eq!(blocked["diagnostics"][0]["key"], "hooks.ownership_conflict");
+    assert_eq!(
+        fixture.local_hooks_path().as_deref(),
+        Some(configured.as_str())
+    );
+    assert!(base.join("hook-installation.json").is_file());
+    assert!(!base.join("hook-removal.json").exists());
+    drop(lock);
+    assert_eq!(
+        json(&fixture.arlott(&["hooks", "uninstall", "--json"]), 0)["data"]["removed"],
+        true
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_uninstall_resumes_after_process_death_before_and_after_git_restoration() {
+    use std::{
+        env,
+        os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    };
+
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("locate Git");
+    assert!(git.status.success());
+    for point in ["before", "after"] {
+        let fixture = Fixture::new();
+        fixture.commit_file("base.txt", "base\n");
+        let log = fixture.repository.join("hook.log");
+        write_hook(
+            &fixture.repository.join(".git/hooks"),
+            "pre-commit",
+            &append_hook_script(&log, point),
+        );
+        json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+        let installed_path = fixture.local_hooks_path().expect("installed path");
+        let bin = fixture.root.join("fixture bin");
+        fs::create_dir(&bin).expect("Git proxy directory");
+        let proxy = bin.join("git");
+        fs::write(&proxy, r#"#!/bin/sh
+if [ "$1" = config ] && [ "$2" = --local ] && [ "$3" = --fixed-value ] && [ "$4" = --unset-all ]; then
+    if [ "$ARLOTT_FIXTURE_CRASH" = after ]; then
+        "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+    fi
+    kill -KILL "$PPID"
+    exit 0
+fi
+exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
+"#).expect("Git crash proxy");
+        fs::set_permissions(proxy, fs::Permissions::from_mode(0o700)).expect("executable proxy");
+        let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(
+            &env::var_os("PATH").expect("fixture PATH"),
+        )))
+        .expect("prefixed PATH");
+        let uninstall = ["hooks", "uninstall", "--json"];
+
+        let crashed = fixture
+            .arlott_command(&fixture.repository)
+            .env("PATH", path)
+            .env("ARLOTT_FIXTURE_CRASH", point)
+            .env("ARLOTT_FIXTURE_REAL_GIT", contents(&git.stdout).trim())
+            .args(uninstall)
+            .output()
+            .expect("run interrupted uninstall");
+
+        assert_eq!(
+            crashed.status.signal(),
+            Some(9),
+            "{}",
+            contents(&crashed.stderr)
+        );
+        assert_eq!(
+            fixture.local_hooks_path().as_deref(),
+            (point == "before").then_some(installed_path.as_str())
+        );
+        let base = fixture.repository.join(".git/arlott");
+        assert!(base.join("hook-removal.json").is_file());
+        assert!(base.join("hooks/pre-commit").is_file());
+        fixture.commit_file("between.txt", "between\n");
+        assert_eq!(log_lines(&log), [point]);
+        assert_eq!(
+            json(&fixture.arlott(&uninstall), 0)["data"]["removed"],
+            true
+        );
+        assert_eq!(fixture.local_hooks_path(), None);
+        assert!(!base.exists());
+    }
+}
+
+#[test]
+fn pending_removal_preserves_an_external_config_change() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+    let base = fixture.repository.join(".git/arlott");
+    let pending = base.join("hook-removal.json");
+    fs::rename(base.join("hook-installation.json"), &pending).expect("record removal intent");
+    let external = fixture.repository.join("external hooks");
+    let external_path = path_slash(&external);
+    fixture.git_ok(&["config", "--local", "core.hooksPath", &external_path]);
+    let wrapper = base.join("hooks/pre-commit");
+    let bytes = fs::read(&wrapper).expect("owned wrapper");
+
+    let blocked = json(&fixture.arlott(&["hooks", "uninstall", "--json"]), 6);
+
+    assert_eq!(blocked["diagnostics"][0]["key"], "hooks.ownership_conflict");
+    assert_eq!(
+        fixture.local_hooks_path().as_deref(),
+        Some(external_path.as_str())
+    );
+    assert_eq!(fs::read(wrapper).expect("preserved wrapper"), bytes);
+    assert!(pending.is_file());
+}
+
+#[test]
+fn pending_cleanup_preserves_an_edited_wrapper() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+    let base = fixture.repository.join(".git/arlott");
+    let pending = base.join("hook-removal.json");
+    fs::rename(base.join("hook-installation.json"), &pending).expect("record removal intent");
+    fixture.git_ok(&["config", "--local", "--unset-all", "core.hooksPath"]);
+    let wrapper = base.join("hooks/pre-commit");
+    fs::write(&wrapper, b"# external edit\n").expect("edit dispatcher");
+
+    let blocked = json(&fixture.arlott(&["hooks", "uninstall", "--json"]), 6);
+
+    assert_eq!(blocked["diagnostics"][0]["key"], "hooks.ownership_conflict");
+    assert_eq!(fixture.local_hooks_path(), None);
+    assert_eq!(
+        fs::read(wrapper).expect("preserved edit"),
+        b"# external edit\n"
+    );
+    assert!(base.join("hooks/commit-msg").is_file());
+    assert!(pending.is_file());
 }
 
 #[test]

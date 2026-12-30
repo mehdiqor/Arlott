@@ -24,6 +24,7 @@ const DISPATCHER_VERSION: u32 = 1;
 const STATE_LIMIT: u64 = 64 * 1024;
 const MANAGER_SCAN_LIMIT: u64 = 64 * 1024;
 const STATE_FILE_NAME: &str = "hook-installation.json";
+const REMOVAL_FILE_NAME: &str = "hook-removal.json";
 const DEFAULT_HOOK_EVENTS: &[&str] = &[
     "commit-msg",
     "post-checkout",
@@ -302,6 +303,80 @@ struct ManagedLayout {
     base: PathBuf,
     hooks: PathBuf,
     state: PathBuf,
+    removal: PathBuf,
+}
+
+impl ManagedLayout {
+    fn removal_pending(&self) -> Result<bool, HookError> {
+        let pending = check_not_symlink(&self.removal, "removal state is a symbolic link")?;
+        if let Some(metadata) = pending {
+            if !metadata.is_file() || self.state.try_exists()? {
+                return Err(HookError::InvalidState(
+                    "removal state is not a regular file or overlaps installation state".into(),
+                ));
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn require_no_pending_removal(&self) -> Result<(), HookError> {
+        if self.removal_pending()? {
+            return Err(HookError::OwnershipConflict(
+                "a removal is pending; rerun hooks uninstall for this scope".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn lock_removal(&self, scope: HookScope) -> Result<Option<File>, HookError> {
+        if self.state.try_exists()?
+            || check_not_symlink(&self.removal, "removal state is a symbolic link")?.is_some()
+        {
+            return self.lock_mutation(scope).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn lock_mutation(&self, scope: HookScope) -> Result<File, HookError> {
+        let path = match scope {
+            HookScope::Local | HookScope::Global => self.base.with_file_name("arlott-hooks.lock"),
+            HookScope::Worktree => self
+                .base
+                .parent()
+                .ok_or_else(|| HookError::InvalidState("worktree hook base has no parent".into()))?
+                .with_file_name("arlott-worktree-hooks.lock"),
+        };
+        if let Some(metadata) = check_not_symlink(&path, "hook lock is a symbolic link")?
+            && !metadata.is_file()
+        {
+            return Err(HookError::InvalidState(
+                "hook lock is not a regular file".into(),
+            ));
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(fs::TryLockError::WouldBlock) => Err(HookError::OwnershipConflict(
+                "another Arlott process is updating hooks for this scope".into(),
+            )),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
+struct PendingHookRemoval<'a> {
+    layout: &'a ManagedLayout,
+    configured: &'a str,
+    previous: Option<&'a str>,
+    files: &'a [HookFile],
 }
 
 struct DispatcherObservation {
@@ -356,6 +431,8 @@ impl Git {
             return Err(GitError::Changed.into());
         }
         let layout = managed_layout(&expected.location.common_dir)?;
+        let _lock = layout.lock_mutation(HookScope::Local)?;
+        layout.require_no_pending_removal()?;
         if let Some(installation) = read_installation(&layout.state)? {
             validate_installation(&installation, &layout)?;
             self.verify_installed(cwd, cancel, &layout, &installation)
@@ -505,7 +582,19 @@ impl Git {
             return Err(GitError::Changed.into());
         }
         let layout = managed_layout(&expected.location.common_dir)?;
-        let Some(installation) = read_installation(&layout.state)? else {
+        let lock = layout.lock_removal(HookScope::Local)?;
+        let (installation, pending) = if lock.is_some() {
+            let pending = layout.removal_pending()?;
+            let state = if pending {
+                &layout.removal
+            } else {
+                &layout.state
+            };
+            (read_installation(state)?, pending)
+        } else {
+            (None, false)
+        };
+        let Some(installation) = installation else {
             let configured = path_to_string(&layout.hooks)?;
             let values = self.local_config_values(cwd, cancel).await?;
             if values.iter().any(|value| value == &configured) {
@@ -517,42 +606,19 @@ impl Git {
             });
         };
         validate_installation(&installation, &layout)?;
-        self.verify_installed(cwd, cancel, &layout, &installation)
-            .await?;
-
-        let all_events = installation
-            .files
-            .iter()
-            .map(|file| file.event.clone())
-            .collect::<Vec<_>>();
-        let mut removed = Vec::new();
-        for event in &all_events {
-            if let Err(error) = fs::remove_file(layout.hooks.join(event)) {
-                let _ = restore_dispatcher(&layout, &installation, &removed);
-                return Err(error.into());
-            }
-            removed.push(event.clone());
-        }
-        if let Err(error) = fs::remove_dir(&layout.hooks) {
-            let _ = restore_dispatcher(&layout, &installation, &removed);
-            return Err(error.into());
-        }
-        let restored = match &installation.previous_local_hooks_path {
-            Some(value) => self.set_local_hooks_path(cwd, value, cancel).await,
-            None => self.unset_local_hooks_path(cwd, cancel).await,
-        };
-        if let Err(error) = restored {
-            let _ = restore_dispatcher(&layout, &installation, &removed);
-            return Err(error);
-        }
-        if let Err(error) = fs::remove_file(&layout.state) {
-            let _ = self
-                .set_local_hooks_path(cwd, &installation.configured_hooks_path, cancel)
-                .await;
-            let _ = restore_dispatcher(&layout, &installation, &removed);
-            return Err(error.into());
-        }
-        let _ = fs::remove_dir(&layout.base);
+        self.finish_hook_removal(
+            cwd,
+            HookScope::Local,
+            PendingHookRemoval {
+                layout: &layout,
+                configured: &installation.configured_hooks_path,
+                previous: installation.previous_local_hooks_path.as_deref(),
+                files: &installation.files,
+            },
+            pending,
+            cancel,
+        )
+        .await?;
         Ok(HookRemovalOutcome {
             removed: true,
             restored_local_hooks_path: installation.previous_local_hooks_path,
@@ -579,6 +645,8 @@ impl Git {
             return Err(HookError::WorktreeConfigRequired);
         }
         let layout = worktree_managed_layout(&expected.location.git_dir)?;
+        let _lock = layout.lock_mutation(HookScope::Worktree)?;
+        layout.require_no_pending_removal()?;
         if let Some(installation) = read_worktree_installation(&layout.state)? {
             validate_worktree_installation(&installation, &layout)?;
             self.verify_worktree_installed(cwd, cancel, &layout, &installation)
@@ -729,8 +797,20 @@ impl Git {
             return Err(GitError::Changed.into());
         }
         let layout = worktree_managed_layout(&expected.location.git_dir)?;
+        let lock = layout.lock_removal(HookScope::Worktree)?;
+        let (installation, pending) = if lock.is_some() {
+            let pending = layout.removal_pending()?;
+            let state = if pending {
+                &layout.removal
+            } else {
+                &layout.state
+            };
+            (read_worktree_installation(state)?, pending)
+        } else {
+            (None, false)
+        };
         if !self.worktree_config_enabled(cwd, cancel).await? {
-            if read_worktree_installation(&layout.state)?.is_some() {
+            if installation.is_some() {
                 return Err(HookError::OwnershipConflict(
                     "extensions.worktreeConfig is disabled for an existing worktree hook dispatcher"
                         .into(),
@@ -741,7 +821,7 @@ impl Git {
                 restored_worktree_hooks_path: None,
             });
         }
-        let Some(installation) = read_worktree_installation(&layout.state)? else {
+        let Some(installation) = installation else {
             let configured = path_to_string(&layout.hooks)?;
             let values = self.worktree_config_values(cwd, cancel).await?;
             if values.iter().any(|value| value == &configured) {
@@ -753,42 +833,19 @@ impl Git {
             });
         };
         validate_worktree_installation(&installation, &layout)?;
-        self.verify_worktree_installed(cwd, cancel, &layout, &installation)
-            .await?;
-
-        let all_events = installation
-            .files
-            .iter()
-            .map(|file| file.event.clone())
-            .collect::<Vec<_>>();
-        let mut removed = Vec::new();
-        for event in &all_events {
-            if let Err(error) = fs::remove_file(layout.hooks.join(event)) {
-                let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
-                return Err(error.into());
-            }
-            removed.push(event.clone());
-        }
-        if let Err(error) = fs::remove_dir(&layout.hooks) {
-            let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
-            return Err(error.into());
-        }
-        let restored = match &installation.previous_worktree_hooks_path {
-            Some(value) => self.set_worktree_hooks_path(cwd, value, cancel).await,
-            None => self.unset_worktree_hooks_path(cwd, cancel).await,
-        };
-        if let Err(error) = restored {
-            let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
-            return Err(error);
-        }
-        if let Err(error) = fs::remove_file(&layout.state) {
-            let _ = self
-                .set_worktree_hooks_path(cwd, &installation.configured_hooks_path, cancel)
-                .await;
-            let _ = restore_worktree_dispatcher(&layout, &installation, &removed);
-            return Err(error.into());
-        }
-        let _ = fs::remove_dir(&layout.base);
+        self.finish_hook_removal(
+            cwd,
+            HookScope::Worktree,
+            PendingHookRemoval {
+                layout: &layout,
+                configured: &installation.configured_hooks_path,
+                previous: installation.previous_worktree_hooks_path.as_deref(),
+                files: &installation.files,
+            },
+            pending,
+            cancel,
+        )
+        .await?;
         if let Some(parent) = layout.base.parent() {
             let _ = fs::remove_dir(parent);
         }
@@ -812,6 +869,13 @@ impl Git {
             return Err(HookError::GlobalConsentRequired);
         }
         let layout = global_layout()?;
+        let parent = layout
+            .base
+            .parent()
+            .ok_or_else(|| HookError::InvalidState("global hook base has no parent".into()))?;
+        ensure_directory(parent, &mut Vec::new())?;
+        let _lock = layout.lock_mutation(HookScope::Global)?;
+        layout.require_no_pending_removal()?;
         if let Some(installation) = read_global_installation(&layout.state)? {
             validate_global_installation(&installation, &layout)?;
             self.verify_global_installed(cwd, cancel, &layout, &installation)
@@ -932,7 +996,19 @@ impl Git {
         cancel: &CancellationToken,
     ) -> Result<GlobalHookRemovalOutcome, HookError> {
         let layout = global_layout()?;
-        let Some(installation) = read_global_installation(&layout.state)? else {
+        let lock = layout.lock_removal(HookScope::Global)?;
+        let (installation, pending) = if lock.is_some() {
+            let pending = layout.removal_pending()?;
+            let state = if pending {
+                &layout.removal
+            } else {
+                &layout.state
+            };
+            (read_global_installation(state)?, pending)
+        } else {
+            (None, false)
+        };
+        let Some(installation) = installation else {
             let configured = path_to_string(&layout.hooks)?;
             let values = self.global_config_values(cwd, cancel).await?;
             if values.iter().any(|value| value == &configured) {
@@ -944,46 +1020,127 @@ impl Git {
             });
         };
         validate_global_installation(&installation, &layout)?;
-        self.verify_global_installed(cwd, cancel, &layout, &installation)
-            .await?;
-
-        let events: Vec<String> = installation
-            .files
-            .iter()
-            .map(|file| file.event.clone())
-            .collect();
-        let mut removed = Vec::new();
-        for event in &events {
-            if let Err(error) = fs::remove_file(layout.hooks.join(event)) {
-                let _ = restore_global_dispatcher(&layout, &installation, &removed);
-                return Err(error.into());
-            }
-            removed.push(event.clone());
-        }
-        if let Err(error) = fs::remove_dir(&layout.hooks) {
-            let _ = restore_global_dispatcher(&layout, &installation, &removed);
-            return Err(error.into());
-        }
-        let restored = match &installation.previous_global_hooks_path {
-            Some(value) => self.set_global_hooks_path(cwd, value, cancel).await,
-            None => self.unset_global_hooks_path(cwd, cancel).await,
-        };
-        if let Err(error) = restored {
-            let _ = restore_global_dispatcher(&layout, &installation, &removed);
-            return Err(error);
-        }
-        if let Err(error) = fs::remove_file(&layout.state) {
-            let _ = self
-                .set_global_hooks_path(cwd, &installation.configured_hooks_path, cancel)
-                .await;
-            let _ = restore_global_dispatcher(&layout, &installation, &removed);
-            return Err(error.into());
-        }
-        let _ = fs::remove_dir(&layout.base);
+        self.finish_hook_removal(
+            cwd,
+            HookScope::Global,
+            PendingHookRemoval {
+                layout: &layout,
+                configured: &installation.configured_hooks_path,
+                previous: installation.previous_global_hooks_path.as_deref(),
+                files: &installation.files,
+            },
+            pending,
+            cancel,
+        )
+        .await?;
         Ok(GlobalHookRemovalOutcome {
             removed: true,
             restored_global_hooks_path: installation.previous_global_hooks_path,
         })
+    }
+
+    async fn finish_hook_removal(
+        &self,
+        cwd: &Path,
+        scope: HookScope,
+        removal: PendingHookRemoval<'_>,
+        pending: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), HookError> {
+        let PendingHookRemoval {
+            layout,
+            configured,
+            previous,
+            files,
+        } = removal;
+        let values = self.hooks_path_values(cwd, scope, cancel).await?;
+        let active = values.as_slice() == [configured];
+        let restored = values.iter().map(String::as_str).eq(previous);
+        if !(active || pending && restored) {
+            return Err(HookError::OwnershipConflict(
+                "core.hooksPath was changed outside Arlott".into(),
+            ));
+        }
+
+        if active {
+            if scope != HookScope::Global
+                && !paths_equivalent(
+                    &self.effective_hooks_directory(cwd, cancel).await?,
+                    &layout.hooks,
+                )
+            {
+                return Err(HookError::OwnershipConflict(
+                    "the effective hooks directory does not match the Arlott dispatcher".into(),
+                ));
+            }
+            verify_dispatcher_files(layout, files, false)?;
+            if !pending {
+                fs::rename(&layout.state, &layout.removal)?;
+            }
+            if self.hooks_path_values(cwd, scope, cancel).await?.as_slice() != [configured] {
+                return Err(HookError::OwnershipConflict(
+                    "core.hooksPath changed while verifying the dispatcher".into(),
+                ));
+            }
+            let worktree_config;
+            let mut args = vec!["config"];
+            match scope {
+                HookScope::Local => args.push("--local"),
+                HookScope::Global => args.push("--global"),
+                HookScope::Worktree => {
+                    let git_dir = layout.base.ancestors().nth(2).ok_or_else(|| {
+                        HookError::InvalidState("worktree hook base has no Git directory".into())
+                    })?;
+                    worktree_config = path_to_string(&git_dir.join("config.worktree"))?;
+                    args.extend(["--file", &worktree_config]);
+                }
+            }
+            match previous {
+                Some(value) => args.extend(["core.hooksPath", value]),
+                None => args.extend(["--fixed-value", "--unset-all", "core.hooksPath", configured]),
+            }
+            self.checked(cwd, &args, cancel).await?;
+        }
+
+        let values = self.hooks_path_values(cwd, scope, cancel).await?;
+        if !values.iter().map(String::as_str).eq(previous)
+            || (scope != HookScope::Global
+                && paths_equivalent(
+                    &self.effective_hooks_directory(cwd, cancel).await?,
+                    &layout.hooks,
+                ))
+        {
+            return Err(HookError::OwnershipConflict(
+                "the dispatcher configuration changed while removing hooks".into(),
+            ));
+        }
+        verify_dispatcher_files(layout, files, true)?;
+        for file in files {
+            if cancel.is_cancelled() {
+                return Err(GitError::from(crate::ProcessError::Cancelled).into());
+            }
+            ignore_missing(fs::remove_file(layout.hooks.join(&file.event)))?;
+        }
+        if cancel.is_cancelled() {
+            return Err(GitError::from(crate::ProcessError::Cancelled).into());
+        }
+        ignore_missing(fs::remove_dir(&layout.hooks))?;
+        fs::remove_file(&layout.removal)?;
+        let _ = fs::remove_dir(&layout.base);
+        Ok(())
+    }
+
+    async fn hooks_path_values(
+        &self,
+        cwd: &Path,
+        scope: HookScope,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, HookError> {
+        match scope {
+            HookScope::Local => self.local_config_values(cwd, cancel).await,
+            HookScope::Worktree => self.worktree_config_values(cwd, cancel).await,
+            HookScope::Global => self.global_config_values(cwd, cancel).await,
+        }
     }
 
     /// Inspect hook ownership, detected managers, existing hooks and repairs.
@@ -1061,6 +1218,20 @@ impl Git {
         let local_layout = managed_layout(&expected.location.common_dir)?;
         let worktree_layout = worktree_managed_layout(&expected.location.git_dir)?;
         let global_layout = global_layout()?;
+        let mut locks = Vec::new();
+        for (scope, layout) in [
+            (HookScope::Local, &local_layout),
+            (HookScope::Worktree, &worktree_layout),
+            (HookScope::Global, &global_layout),
+        ] {
+            if current.changes.iter().any(|change| change.scope == scope) {
+                locks.push(layout.lock_mutation(scope)?);
+            }
+        }
+        let verified = self.inspect_hooks(expected, cancel).await?;
+        if verified.repair.as_ref() != Some(current) {
+            return Err(HookError::StaleRepairPlan);
+        }
         let local_installation = read_installation(&local_layout.state)?;
         let worktree_installation = read_worktree_installation(&worktree_layout.state)?;
         let global_installation = read_global_installation(&global_layout.state)?;
@@ -1156,7 +1327,7 @@ impl Git {
                 "a higher-scope core.hooksPath overrides the Arlott dispatcher".into(),
             ));
         }
-        verify_dispatcher_files(layout, &installation.files)
+        verify_dispatcher_files(layout, &installation.files, false)
     }
 
     async fn verify_worktree_installed(
@@ -1179,7 +1350,7 @@ impl Git {
                     .into(),
             ));
         }
-        verify_dispatcher_files(layout, &installation.files)
+        verify_dispatcher_files(layout, &installation.files, false)
     }
 
     async fn verify_global_installed(
@@ -1195,7 +1366,7 @@ impl Git {
                 "global core.hooksPath was changed outside Arlott".into(),
             ));
         }
-        verify_dispatcher_files(layout, &installation.files)
+        verify_dispatcher_files(layout, &installation.files, false)
     }
 
     async fn inspect_local(
@@ -1272,6 +1443,14 @@ impl Git {
             });
         }
         status.configured_hooks_path = local_values.first().cloned();
+        if report_pending_removal(&layout, &mut status, &mut findings)? {
+            return Ok(LocalInspection {
+                status,
+                findings,
+                existing_hooks,
+                repairs,
+            });
+        }
         let installation = read_installation(&layout.state)?;
         match installation {
             None => {
@@ -1506,7 +1685,7 @@ impl Git {
         let effective_string = path_to_string(&effective)?;
         status.effective_hooks_directory = Some(effective_string.clone());
         if !self.worktree_config_enabled(cwd, cancel).await? {
-            if read_worktree_installation(&layout.state)?.is_some() {
+            if layout.removal_pending()? || read_worktree_installation(&layout.state)?.is_some() {
                 status.state = HookState::InvalidState;
                 findings.push(finding(
                     HookScope::Worktree,
@@ -1553,6 +1732,13 @@ impl Git {
             });
         }
         status.configured_hooks_path = values.first().cloned();
+        if report_pending_removal(&layout, &mut status, &mut findings)? {
+            return Ok(WorktreeInspection {
+                status,
+                findings,
+                repairs,
+            });
+        }
         let installation = read_worktree_installation(&layout.state)?;
         match installation {
             None => {
@@ -1817,6 +2003,13 @@ impl Git {
             });
         }
         status.configured_hooks_path = values.first().cloned();
+        if report_pending_removal(&layout, &mut status, &mut findings)? {
+            return Ok(GlobalInspection {
+                status,
+                findings,
+                repairs,
+            });
+        }
         match read_global_installation(&layout.state)? {
             None => {
                 let points_at_dispatcher = values.iter().any(|value| {
@@ -2214,6 +2407,25 @@ impl Git {
     }
 }
 
+fn report_pending_removal(
+    layout: &ManagedLayout,
+    status: &mut HookScopeStatus,
+    findings: &mut Vec<HookFinding>,
+) -> Result<bool, HookError> {
+    if !layout.removal_pending()? {
+        return Ok(false);
+    }
+    status.state = HookState::OwnershipConflict;
+    findings.push(finding(
+        status.scope,
+        "hook.removal_pending",
+        HookSeverity::Error,
+        "a removal is pending; rerun hooks uninstall for this scope",
+        Some(path_to_string(&layout.removal)?),
+    ));
+    Ok(true)
+}
+
 fn finding(
     scope: HookScope,
     code: &str,
@@ -2307,7 +2519,13 @@ fn managed_layout_from_base(base: PathBuf) -> Result<ManagedLayout, HookError> {
             "installation state is not a regular file".into(),
         ));
     }
-    Ok(ManagedLayout { base, hooks, state })
+    let removal = base.join(REMOVAL_FILE_NAME);
+    Ok(ManagedLayout {
+        base,
+        hooks,
+        state,
+        removal,
+    })
 }
 
 fn check_not_symlink(
@@ -2519,9 +2737,22 @@ fn observe_dispatcher_files(
     })
 }
 
-fn verify_dispatcher_files(layout: &ManagedLayout, files: &[HookFile]) -> Result<(), HookError> {
+fn verify_dispatcher_files(
+    layout: &ManagedLayout,
+    files: &[HookFile],
+    allow_missing: bool,
+) -> Result<(), HookError> {
+    if let Some(metadata) =
+        check_not_symlink(&layout.hooks, "dispatcher directory is a symbolic link")?
+        && !metadata.is_dir()
+    {
+        return Err(HookError::InvalidState(
+            "dispatcher path is not a directory".into(),
+        ));
+    }
     let entries = match fs::read_dir(&layout.hooks) {
         Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && allow_missing => return Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(HookError::OwnershipConflict(
                 "dispatcher directory is missing".into(),
@@ -2545,18 +2776,25 @@ fn verify_dispatcher_files(layout: &ManagedLayout, files: &[HookFile]) -> Result
         }
         observed.insert(name.to_owned(), entry.path());
     }
-    if observed.len() != files.len() {
+    if !allow_missing && observed.len() != files.len() {
         return Err(HookError::OwnershipConflict(
             "dispatcher files do not match the installation state".into(),
         ));
     }
     for file in files {
         let Some(path) = observed.remove(&file.event) else {
+            if allow_missing {
+                continue;
+            }
             return Err(HookError::OwnershipConflict(
                 "a managed hook dispatcher file is missing".into(),
             ));
         };
-        if digest_hex(&fs::read(path)?) != file.sha256 {
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file()
+            || !is_executable(&metadata)
+            || digest_hex(&fs::read(path)?) != file.sha256
+        {
             return Err(HookError::OwnershipConflict(
                 "a managed hook dispatcher file was modified".into(),
             ));
@@ -2570,77 +2808,11 @@ fn verify_dispatcher_files(layout: &ManagedLayout, files: &[HookFile]) -> Result
     Ok(())
 }
 
-fn restore_dispatcher(
-    layout: &ManagedLayout,
-    installation: &HookInstallation,
-    events: &[String],
-) -> Result<(), HookError> {
-    match fs::symlink_metadata(&layout.hooks) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(HookError::OwnershipConflict(
-                "dispatcher directory was replaced during rollback".into(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&layout.hooks)?;
-        }
-        Err(error) => return Err(error.into()),
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
-    for event in events {
-        let content = wrapper_script(&installation.chained_hooks_directory, event);
-        atomic_write(&layout.hooks.join(event), &content, 0o755)?;
-    }
-    Ok(())
-}
-
-fn restore_worktree_dispatcher(
-    layout: &ManagedLayout,
-    installation: &WorktreeHookInstallation,
-    events: &[String],
-) -> Result<(), HookError> {
-    match fs::symlink_metadata(&layout.hooks) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(HookError::OwnershipConflict(
-                "worktree dispatcher directory was replaced during rollback".into(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&layout.hooks)?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-    for event in events {
-        let content = wrapper_script(&installation.chained_hooks_directory, event);
-        atomic_write(&layout.hooks.join(event), &content, 0o755)?;
-    }
-    Ok(())
-}
-
-fn restore_global_dispatcher(
-    layout: &ManagedLayout,
-    installation: &GlobalHookInstallation,
-    events: &[String],
-) -> Result<(), HookError> {
-    match fs::symlink_metadata(&layout.hooks) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(HookError::OwnershipConflict(
-                "global dispatcher directory was replaced during rollback".into(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&layout.hooks)?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-    for event in events {
-        let content =
-            global_wrapper_script(installation.previous_global_hooks_path.as_deref(), event);
-        atomic_write(&layout.hooks.join(event), &content, 0o755)?;
-    }
-    Ok(())
 }
 
 fn ensure_repair_directory(

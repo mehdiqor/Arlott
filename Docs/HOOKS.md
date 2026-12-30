@@ -8,9 +8,11 @@ Use the [Git hook contracts](https://git-scm.com/docs/githooks) for arguments, s
 2. Default to local installation. Present an integration snippet for an existing manager or an explicit chaining plan. Refuse collisions without a choice. Per-worktree installation is explicit, requires `extensions.worktreeConfig=true`, stays isolated to that checkout and chains the effective lower-scope hooks directory. Global installation needs separate consent and must leave unrelated repositories inactive.
 3. Record previous value, scope, absence, dispatcher identity and checksums outside tracked files. Prepare executable LF wrappers, verify the tool path and write atomically. Roll back owned writes on failure. Reinstalling an identical version is a no-op.
 4. Forward original arguments and input. For pre-push spool bounded data once and replay it to each consumer. Guard against recursion. Serialize commit message editors. Preserve nonzero blocking exits.
-5. Doctor reports broken paths, changed scripts, stale versions and unavailable tools. Repair shows a diff. On uninstall compare live ownership and restore only the settings Arlott changed. Preserve later external changes and warn.
+5. Doctor reports broken paths, changed scripts, stale versions and unavailable tools. Repair shows a diff. On uninstall verify live ownership, record removal intent, restore the previous Git setting, and then remove matching owned wrappers. Preserve external edits and report ownership conflicts.
 
 Use `arlott hooks status`, `hooks doctor`, `hooks repair --digest DIGEST`, `hooks install [--chain MANAGER]` and `hooks uninstall` for repository scope. Pass `--worktree` to `install` or `uninstall` for checkout-local configuration; installation requires `extensions.worktreeConfig=true` and otherwise exits 6. Pass `--global` to `install` or `uninstall` for user-global configuration; global installation also requires explicit `--consent-global`.
+
+If an uninstall was interrupted, `hooks doctor` reports `hook.removal_pending`. Rerun `hooks uninstall` with the original scope. A pending removal prevents reinstall and repair in that scope. If the setting or wrapper contents changed externally, or a wrapper is no longer executable, resolve the reported ownership conflict before retrying.
 
 | Event | Default contract |
 |---|---|
