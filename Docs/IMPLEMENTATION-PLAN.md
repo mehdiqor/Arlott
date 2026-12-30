@@ -134,7 +134,7 @@ Task IDs preserve the original milestones. Complete T37 before qualifying releas
   - Test scrolling, filtering, comparison, accessibility and simulated context loss without losing the selected revision.
   - Four Windows native tests, a WebView2 smoke test and three Edge browser journeys passed. The browser tests exercised real context loss and restoration, keyboard parent navigation, stale paging, filtering and two-revision changed-file comparison. A disposable Git fixture verified literal path queries and comparison after HEAD moved. [Commands and scope](knowledge/window-scoped-graph-viewport.md#consequences-and-verification).
 - [x] **T36 · Build the full Git client workflows.** R18 · Requires T15, T35.
-  - [D09 line-ending checks](knowledge/desktop-workflow-approvals.md#fixture-line-endings) passed on macOS with automatic conversion enabled and disabled.
+  - [D09 line-ending checks](knowledge/desktop-workflow-approvals.md#fixture-line-endings) passed on macOS with automatic conversion enabled and disabled, then in [all three desktop CI jobs](https://github.com/mehdiqor/Arlott/actions/runs/52663895815).
   - [Local acceptance evidence](knowledge/desktop-workflow-approvals.md) covers history and rebase, line and hunk edits, signed commits, worktree switching, conflict resolution, LFS and submodules. Native OS qualification remains with T30.
 - [ ] **T37 · Integrate workflow tools and administration.** R05 R18 R19 · Requires T17, T28, T36.
   - Verify visual policy edits, simulation, Marketplace, PR checks, release and recovery with CLI parity. Record graph performance across all target OS families.

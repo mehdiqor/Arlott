@@ -17,7 +17,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Monorepo | [Compute dependent bumps from pinned version files](pinned-monorepo-dependencies.md) | Verified | R08, T26, T27 |
 | Desktop | [Bind repository handles to their native window](window-scoped-desktop-sessions.md) | Verified | R18, T33 |
 | Git graph | [Build graph pages from pinned Git history](pinned-graph-history.md) | Verified on Windows | R13, R19, T34 |
-| Desktop | [Bind desktop approvals to checkout state](desktop-workflow-approvals.md) | Verified on macOS | R18, T36 |
+| Desktop | [Bind desktop approvals to checkout state](desktop-workflow-approvals.md) | Verified on macOS, Windows and Linux | R18, T36 |
 | Desktop graph | [Keep commit selection independent of the graph renderer](window-scoped-graph-viewport.md) | Verified on Windows | R19, T35 |
 | Storage | [Make operation revisions atomic in SQLite](sqlite-journal-migrations.md) | Verified locally on Windows | R16, T10, T11, T23 |
 | Execution | [Bind consent and reconcile local effects after interruption](execution-approval-reconciliation.md) | Verified locally on Windows; T11 partial | R09, T11, T15 |

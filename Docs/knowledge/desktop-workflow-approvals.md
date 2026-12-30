@@ -1,6 +1,6 @@
 # Bind desktop operations to a checkout and its observed state
 
-**Status** · Verified locally on macOS ARM64
+**Status** · Verified on macOS ARM64, Windows and Linux
 
 **Reviewed** · 2026-12-30
 
@@ -29,6 +29,8 @@ The [first Windows run](https://github.com/mehdiqor/Arlott/actions/runs/52599443
 The [Windows rerun](https://github.com/mehdiqor/Arlott/actions/runs/52600286936/job/162764117883) reached all fixtures but checked out CRLF after cherry-pick and reported three modified files after rebase. The [Git process adapter](../../crates/git/src/process.rs) removes inherited Git environment overrides. Fixture commands bypassed global configuration while the adapter still saw the host default.
 
 Run the compiled native test executable with a disposable HOME containing a Git configuration with `core.autocrlf=true`. Both failures reproduced on macOS ARM64. Setting `core.autocrlf=false` locally in each temporary repository let all 16 tests pass in both environments without weakening byte comparisons or changing user settings.
+
+The [Windows confirmation](https://github.com/mehdiqor/Arlott/actions/runs/52663895815/job/162978660030) passed all 14 applicable tests including both previous failures. Two Unix-only fixtures exercise literal wildcard filenames and SSH signing with rename history. The [Linux job](https://github.com/mehdiqor/Arlott/actions/runs/52663895815/job/162978659890) also passed.
 
 ## Revisit when
 
