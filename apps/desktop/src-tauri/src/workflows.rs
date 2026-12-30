@@ -2020,6 +2020,9 @@ mod tests {
                 global_config,
             };
             fixture.git(&["init", "--initial-branch=main", "--template="]);
+            // The adapter strips GIT_CONFIG_* while fixture commands isolate global config.
+            // Keep both sides on the same line endings for byte-exact assertions.
+            fixture.git(&["config", "core.autocrlf", "false"]);
             fixture.git(&["config", "user.name", "Fixture"]);
             fixture.git(&["config", "user.email", "fixture@example.invalid"]);
             fixture.git(&["config", "commit.gpgsign", "false"]);

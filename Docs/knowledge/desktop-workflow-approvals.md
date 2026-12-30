@@ -2,7 +2,7 @@
 
 **Status** · Verified locally on macOS ARM64
 
-**Reviewed** · 2026-12-29
+**Reviewed** · 2026-12-30
 
 **Area and references** · R18, T36, [desktop journeys](../DESKTOP.md), [window bindings](window-scoped-desktop-sessions.md)
 
@@ -23,6 +23,12 @@ Pin symbolic HEAD in approvals and undo history. Use literal path arguments and 
 Run `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --features custom-protocol` and run `npm run build` and `npm test` from the desktop directory. All 16 native and seven browser tests passed locally. Browser fixtures cannot qualify the OS WebView matrix or a live network.
 
 The [first Windows run](https://github.com/mehdiqor/Arlott/actions/runs/52599443926/job/162761231640) failed when Git initialized fixture configuration. Use compatible paths for the global configuration and checkout, as in [D06](../ROADMAP.md#discoveries-and-scope-changes). The LFS view now uses filter attributes or a bounded pointer with an object ID and size. A version header alone is insufficient. Test fixtures also use the native submodule state `revision-mismatch`.
+
+### Fixture line endings
+
+The [Windows rerun](https://github.com/mehdiqor/Arlott/actions/runs/52600286936/job/162764117883) reached all fixtures but checked out CRLF after cherry-pick and reported three modified files after rebase. The [Git process adapter](../../crates/git/src/process.rs) removes inherited Git environment overrides. Fixture commands bypassed global configuration while the adapter still saw the host default.
+
+Run the compiled native test executable with a disposable HOME containing a Git configuration with `core.autocrlf=true`. Both failures reproduced on macOS ARM64. Setting `core.autocrlf=false` locally in each temporary repository let all 16 tests pass in both environments without weakening byte comparisons or changing user settings.
 
 ## Revisit when
 
