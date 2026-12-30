@@ -90,6 +90,40 @@ impl Git {
         })
     }
 
+    pub(crate) async fn history_from_root(
+        &self,
+        location: &RepositoryLocation,
+        head: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Range, GitError> {
+        let cwd = location.command_directory();
+        if self.discover(cwd, cancel).await? != *location {
+            return Err(GitError::Changed);
+        }
+        self.complete_history(location, cancel).await?;
+        let head = self.resolve(cwd, head, cancel).await?;
+        let ids = self.range_ids(cwd, None, &head, cancel).await?;
+        let commits = if ids.is_empty() {
+            Vec::new()
+        } else {
+            self.messages(location, ids, cancel).await?
+        };
+        if self.discover(cwd, cancel).await? != *location
+            || self
+                .checked(cwd, &["rev-parse", "--is-shallow-repository"], cancel)
+                .await?
+                != b"false\n"
+        {
+            return Err(GitError::Changed);
+        }
+        Ok(Range {
+            base: head.clone(),
+            head,
+            commits,
+            forbidden: Vec::new(),
+        })
+    }
+
     pub(super) async fn complete_history(
         &self,
         location: &RepositoryLocation,

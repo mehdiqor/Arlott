@@ -462,6 +462,12 @@
         "workingDirectory": {
           "type": "string",
           "minLength": 1
+        },
+        "access": {
+          "enum": [
+            "read-only",
+            "write"
+          ]
         }
       },
       "additionalProperties": false,

@@ -18,7 +18,7 @@ pub struct Range {
     pub forbidden: Vec<ObjectId>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Context {
     History,
     Review,
@@ -30,6 +30,7 @@ pub struct ValidationFinding {
     pub commit: Option<ObjectId>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Exception {
     pub rule: String,
     pub context: Context,

@@ -24,6 +24,15 @@ impl Diagnostic {
         }
     }
 
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            exit: 7,
+            key: "internal.error",
+            message: message.into(),
+            details: None,
+        }
+    }
+
     pub fn inspection(error: InspectionError) -> Self {
         let (exit, key, message) = match error {
             InspectionError::MissingBranch => (
@@ -268,6 +277,14 @@ impl Diagnostic {
                 6,
                 "hooks.repair_unavailable",
                 format!("The hook installation cannot be repaired automatically: {reason}."),
+            ),
+            HookError::ToolUnavailable(path) => (
+                3,
+                "hooks.tool_unavailable",
+                format!(
+                    "The Arlott tool path {} is missing or not executable. Install or restore the executable and retry.",
+                    path.display()
+                ),
             ),
         };
         Self {
@@ -561,6 +578,11 @@ pub(super) enum Report {
         findings: Vec<HookFinding>,
         fail_on_error: bool,
     },
+    HookRun {
+        command: &'static str,
+        data: Value,
+        exit: u8,
+    },
     Worktree {
         command: &'static str,
         data: Value,
@@ -612,7 +634,7 @@ impl Report {
             {
                 1
             }
-            Self::Worktree { exit, .. } => *exit,
+            Self::Worktree { exit, .. } | Self::HookRun { exit, .. } => *exit,
             _ => 0,
         }
     }
@@ -715,6 +737,7 @@ impl Report {
             Self::Config { command, data }
             | Self::Structured { command, data }
             | Self::Worktree { command, data, .. }
+            | Self::HookRun { command, data, .. }
             | Self::Release { command, data } => {
                 (Some(*command), data.clone(), json!([]), json!([]))
             }
@@ -837,6 +860,7 @@ impl Report {
                 findings,
                 ..
             } => write_hooks_text(writer, command, data, findings),
+            Self::HookRun { data, .. } => write_hook_run_text(writer, data),
             Self::Worktree { command, data, .. } => write_worktree_text(writer, command, data),
             Self::Release { data, .. } => writeln!(writer, "{data:#}"),
             Self::Config { data, .. } | Self::Structured { data, .. } => {
@@ -960,6 +984,57 @@ fn hook_severity_name(severity: HookSeverity) -> &'static str {
         HookSeverity::Warning => "warning",
         HookSeverity::Error => "error",
     }
+}
+
+fn write_hook_run_text(writer: &mut impl Write, data: &Value) -> io::Result<()> {
+    if data["skippedRecursion"].as_bool().unwrap_or(false) {
+        return writeln!(writer, "Hook tasks skipped to prevent recursion");
+    }
+    let tasks = data["tasks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for task in tasks {
+        let id = task["id"].as_str().unwrap_or("");
+        let status = task["status"].as_str().unwrap_or("unknown");
+        let mut wrote = false;
+        if let Some(stdout) = task["stdout"].as_str().filter(|output| !output.is_empty()) {
+            writer.write_all(stdout.as_bytes())?;
+            if !stdout.ends_with('\n') {
+                writeln!(writer)?;
+            }
+            wrote = true;
+        }
+        if let Some(stderr) = task["stderr"].as_str().filter(|output| !output.is_empty()) {
+            writer.write_all(stderr.as_bytes())?;
+            if !stderr.ends_with('\n') {
+                writeln!(writer)?;
+            }
+            wrote = true;
+        }
+        if let Some(findings) = task["findings"].as_array() {
+            for finding in findings {
+                writeln!(
+                    writer,
+                    "{} {} {}",
+                    finding["severity"].as_str().unwrap_or("error"),
+                    finding["ruleId"].as_str().unwrap_or("hook.task"),
+                    finding["message"].as_str().unwrap_or("")
+                )?;
+                wrote = true;
+            }
+        }
+        if status != "success" && status != "filtered" {
+            if let Some(message) = task["message"].as_str().filter(|message| !message.is_empty()) {
+                writeln!(writer, "{status} {id}: {message}")?;
+            } else {
+                writeln!(writer, "{status} {id}")?;
+            }
+        } else if !wrote {
+            writeln!(writer, "{status} {id}")?;
+        }
+    }
+    Ok(())
 }
 
 fn write_hooks_text(

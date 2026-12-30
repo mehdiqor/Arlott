@@ -2,14 +2,26 @@ use crate::{
     commit,
     output::{Diagnostic, Report},
 };
+use arlott_application::hooks::{
+    HookEvent, HookTask, HookTaskAccess, HookTaskAuthorizationError, HookTaskAuthorizer,
+    hook_trust_task_name,
+};
 use arlott_git::{
     CancellationToken, Git, GlobalHookConsent, GlobalHookInstallation, HookError, HookFile,
     HookFinding, HookInstallOptions, HookInstallation, HookManager, HookRepairPlan, HookScope,
-    HookSeverity, HookState, HookStatus, WorktreeHookInstallation,
+    HookSeverity, HookState, HookStatus, WorktreeHookInstallation, forward_hook,
+    read_bounded_input, run_hook_tasks,
 };
+use arlott_security::{Capability, ManifestInput, OsStore, Redactor, SecurityError};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    fs::{self, OpenOptions},
+    io::IsTerminal,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Args)]
 pub(super) struct Options {
@@ -53,6 +65,17 @@ enum Action {
         #[arg(long)]
         digest: String,
     },
+    /// Run configured hook tasks for a Git event.
+    Run {
+        /// Git hook event name.
+        event: String,
+        /// Internal: forward to the chained hook after configured tasks succeed.
+        #[arg(long, hide = true)]
+        forward: Option<PathBuf>,
+        /// Arguments supplied by Git to the hook.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -80,6 +103,7 @@ impl Options {
             Action::Status => "hooks status",
             Action::Doctor => "hooks doctor",
             Action::Repair { .. } => "hooks repair",
+            Action::Run { .. } => "hooks run",
         }
     }
 }
@@ -123,14 +147,21 @@ async fn execute(
                         .into(),
                 ));
             }
+            let tool_path = std::env::current_exe().map_err(|error| {
+                Diagnostic::internal(format!(
+                    "cannot determine the Arlott executable path for hooks: {error}"
+                ))
+            })?;
             if global {
                 if !consent_global {
                     return Err(Diagnostic::hooks(HookError::GlobalConsentRequired));
                 }
+                let options = HookInstallOptions::default().with_tool_path(tool_path);
                 let outcome = git
-                    .install_global_hooks(
+                    .install_global_hooks_with_options(
                         directory,
                         GlobalHookConsent::explicit_user_consent(),
+                        &options,
                         cancel,
                     )
                     .await
@@ -146,7 +177,8 @@ async fn execute(
                 .inspect(directory, cancel)
                 .await
                 .map_err(commit::git_diagnostic)?;
-            let options = HookInstallOptions::chain(chain.into_iter().map(HookManager::from));
+            let options = HookInstallOptions::chain(chain.into_iter().map(HookManager::from))
+                .with_tool_path(tool_path);
             if worktree {
                 let outcome = git
                     .install_worktree_hooks(&snapshot, &options, cancel)
@@ -241,7 +273,255 @@ async fn execute(
             });
             Ok(Report::Structured { command, data })
         }
+        Action::Run {
+            event,
+            forward,
+            args,
+        } => run_event(command, &event, forward.as_deref(), &args, directory, git, cancel).await,
     }
+}
+
+async fn run_event(
+    command: &'static str,
+    event: &str,
+    forward: Option<&Path>,
+    args: &[String],
+    directory: &Path,
+    git: &Git,
+    cancel: &CancellationToken,
+) -> Result<Report, Diagnostic> {
+    let event = HookEvent::parse(event).ok_or_else(|| {
+        Diagnostic::invocation(format!(
+            "Unknown hook event {event:?}. Use one of: {}.",
+            arlott_application::hooks::event_names().join(", ")
+        ))
+    })?;
+    let location = git
+        .discover(directory, cancel)
+        .await
+        .map_err(commit::git_diagnostic)?;
+    let worktree = location
+        .worktree
+        .clone()
+        .ok_or_else(|| Diagnostic::invocation("Hook tasks require a non-bare worktree.".into()))?;
+    let config = match arlott_config::discover(&worktree) {
+        Ok(path) => Some(path),
+        Err(arlott_config::ConfigError::Missing(_)) => None,
+        Err(error) => return Err(Diagnostic::config(&error)),
+    };
+    let (tasks, validation, policy_digest) = if let Some(path) = config {
+        let document =
+            arlott_config::read(&path).map_err(|error| Diagnostic::config(&error))?;
+        let effective = arlott_config::resolve(&document, None, &[], None)
+            .map_err(|error| Diagnostic::config(&error))?;
+        let tasks = effective
+            .hook_tasks(event)
+            .map_err(|error| Diagnostic::config(&error))?;
+        let validation = effective
+            .hook_validation()
+            .map_err(|error| Diagnostic::config(&error))?;
+        (tasks, validation, effective.digest)
+    } else {
+        (
+            Vec::new(),
+            arlott_application::hooks::HookValidation::default_policy(),
+            String::new(),
+        )
+    };
+    let stdin = if (event.receives_stdin() || forward.is_some())
+        && !std::io::stdin().is_terminal()
+    {
+        read_bounded_input(std::io::stdin().lock())
+            .map_err(|error| Diagnostic::invocation(error.to_string()))?
+    } else {
+        Vec::new()
+    };
+    let _editor_lock = if matches!(
+        event,
+        HookEvent::PrepareCommitMsg | HookEvent::CommitMsg
+    ) {
+        Some(acquire_editor_lock(&location.git_dir)?)
+    } else {
+        None
+    };
+    let authorizer = Arc::new(CliHookAuthorizer {
+        location: location.clone(),
+        worktree: worktree.clone(),
+        policy_digest,
+        cancel: cancel.clone(),
+    });
+    let outcome = run_hook_tasks(
+        git,
+        &location,
+        event,
+        tasks,
+        &validation,
+        args,
+        &stdin,
+        authorizer,
+        cancel,
+    )
+    .await
+    .map_err(hook_run_diagnostic)?;
+    let mut exit = outcome.exit_code;
+    let mut forwarded = false;
+    let mut forward_exit = None;
+    if exit == 0
+        && !outcome.skipped_recursion
+        && let Some(path) = forward
+    {
+        let result = forward_hook(path, args, &stdin, event, cancel)
+            .await
+            .map_err(hook_run_diagnostic)?;
+        forward_exit = Some(result.exit_code);
+        exit = result.exit_code.clamp(0, 255) as u8;
+        forwarded = true;
+    }
+    let data = json!({
+        "event": event.as_str(),
+        "skippedRecursion": outcome.skipped_recursion,
+        "prePushRecords": outcome.pre_push_records.iter().map(|record| json!({
+            "localRef": &record.local_ref,
+            "localOid": &record.local_oid,
+            "remoteRef": &record.remote_ref,
+            "remoteOid": &record.remote_oid,
+        })).collect::<Vec<_>>(),
+        "forwarded": forwarded,
+        "forwardExitCode": forward_exit,
+        "tasks": outcome.tasks.iter().map(|task| json!({
+            "id": &task.id,
+            "status": task.status.as_str(),
+            "exitCode": task.exit_code,
+            "message": &task.message,
+            "stdout": String::from_utf8_lossy(&task.stdout),
+            "stderr": String::from_utf8_lossy(&task.stderr),
+            "findings": task.findings.iter().map(|finding| json!({
+                "ruleId": finding.rule,
+                "severity": finding.severity,
+                "message": finding.message,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    Ok(Report::HookRun { command, data, exit })
+}
+
+struct CliHookAuthorizer {
+    location: arlott_application::git::RepositoryLocation,
+    worktree: PathBuf,
+    policy_digest: String,
+    cancel: CancellationToken,
+}
+
+impl HookTaskAuthorizer for CliHookAuthorizer {
+    fn authorize(
+        &self,
+        event: HookEvent,
+        task: &HookTask,
+        event_args: &[String],
+    ) -> Result<(), HookTaskAuthorizationError> {
+        if self.cancel.is_cancelled() {
+            return Err(HookTaskAuthorizationError::Denied(
+                "hook execution was cancelled".into(),
+            ));
+        }
+        let executable = PathBuf::from(task.executable.as_deref().unwrap_or_default());
+        let working_directory = task
+            .working_directory
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut arguments = task.args.clone();
+        arguments.extend(event_args.iter().cloned());
+        let mut scripts = Vec::new();
+        for argument in &task.args {
+            let path = Path::new(argument);
+            if path.is_relative()
+                && path
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+                && self.worktree.join(path).is_file()
+            {
+                scripts.push(path.to_path_buf());
+            }
+        }
+        let mut capabilities = vec![Capability::NativeProcess, Capability::ReadWorktree];
+        if task.access == HookTaskAccess::Write {
+            capabilities.push(Capability::WriteWorktree);
+        }
+        let input = ManifestInput {
+            repository: self.location.common_dir.clone(),
+            worktree: self.worktree.clone(),
+            working_directory,
+            principal: "local".into(),
+            task: hook_trust_task_name(event, &task.id),
+            policy_digest: self.policy_digest.clone(),
+            executable,
+            arguments,
+            environment_names: Vec::new(),
+            scripts,
+            dependencies: Vec::new(),
+            capabilities,
+        };
+        let redactor = Redactor::for_environment(&[]).map_err(|error| {
+            HookTaskAuthorizationError::Unavailable(error.to_string())
+        })?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| HookTaskAuthorizationError::Unavailable("system clock is invalid".into()))?
+            .as_secs();
+        match arlott_security::authorize(&OsStore, &input, &redactor, now) {
+            Ok(_) => Ok(()),
+            Err(SecurityError::StoreUnavailable) => Err(HookTaskAuthorizationError::Unavailable(
+                "the protected credential store is unavailable for hook trust".into(),
+            )),
+            Err(SecurityError::Cancelled) => Err(HookTaskAuthorizationError::Denied(
+                "hook trust verification was cancelled".into(),
+            )),
+            Err(error) => Err(HookTaskAuthorizationError::Denied(format!(
+                "No valid content-bound trust grant for hook task {}: {error}. Review it with `arlott trust inspect` and grant the digest before running.",
+                task.id
+            ))),
+        }
+    }
+}
+
+fn hook_run_diagnostic(error: arlott_git::HookRunError) -> Diagnostic {
+    match error {
+        arlott_git::HookRunError::Git(error) => commit::git_diagnostic(error),
+        arlott_git::HookRunError::Internal(message) => Diagnostic::internal(message),
+        error => Diagnostic::invocation(error.to_string()),
+    }
+}
+
+fn acquire_editor_lock(git_dir: &Path) -> Result<fs::File, Diagnostic> {
+    let path = git_dir.join("arlott-hook-editor.lock");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(Diagnostic::internal(
+                "the hook editor lock is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Diagnostic::internal(format!(
+                "cannot inspect the hook editor lock: {error}"
+            )));
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| {
+            Diagnostic::internal(format!("cannot open the hook editor lock: {error}"))
+        })?;
+    file.lock().map_err(|error| {
+        Diagnostic::internal(format!("cannot lock hook editor execution: {error}"))
+    })?;
+    Ok(file)
 }
 
 async fn inspect(
@@ -299,6 +579,7 @@ fn scope_status_data(status: &arlott_git::HookScopeStatus) -> Value {
         "effectiveHooksDirectory": &status.effective_hooks_directory,
         "chainedHooksDirectory": &status.chained_hooks_directory,
         "dispatcherDirectory": &status.dispatcher_directory,
+        "toolPath": &status.tool_path,
         "managedFiles": &status.managed_files,
     })
 }
@@ -339,6 +620,7 @@ fn local_installation_data(installation: &HookInstallation) -> Value {
         "previousLocalHooksPath": &installation.previous_local_hooks_path,
         "chainedHooksDirectory": &installation.chained_hooks_directory,
         "dispatcherDirectory": &installation.dispatcher_directory,
+        "toolPath": &installation.tool_path,
         "files": files_data(&installation.files),
     })
 }
@@ -350,6 +632,7 @@ fn worktree_installation_data(installation: &WorktreeHookInstallation) -> Value 
         "previousWorktreeHooksPath": &installation.previous_worktree_hooks_path,
         "chainedHooksDirectory": &installation.chained_hooks_directory,
         "dispatcherDirectory": &installation.dispatcher_directory,
+        "toolPath": &installation.tool_path,
         "files": files_data(&installation.files),
     })
 }
@@ -360,6 +643,7 @@ fn global_installation_data(installation: &GlobalHookInstallation) -> Value {
         "configuredHooksPath": &installation.configured_hooks_path,
         "previousGlobalHooksPath": &installation.previous_global_hooks_path,
         "dispatcherDirectory": &installation.dispatcher_directory,
+        "toolPath": &installation.tool_path,
         "files": files_data(&installation.files),
     })
 }

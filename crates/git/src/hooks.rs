@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const DISPATCHER_VERSION: u32 = 1;
+const DISPATCHER_VERSION: u32 = 2;
 const STATE_LIMIT: u64 = 64 * 1024;
 const MANAGER_SCAN_LIMIT: u64 = 64 * 1024;
 const REPAIR_STATE_LIMIT: u64 = 1024 * 1024;
@@ -64,6 +64,8 @@ pub struct HookInstallation {
     pub previous_local_hooks_path: Option<String>,
     pub chained_hooks_directory: String,
     pub dispatcher_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_path: Option<String>,
     pub files: Vec<HookFile>,
 }
 
@@ -74,6 +76,8 @@ pub struct WorktreeHookInstallation {
     pub previous_worktree_hooks_path: Option<String>,
     pub chained_hooks_directory: String,
     pub dispatcher_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_path: Option<String>,
     pub files: Vec<HookFile>,
 }
 
@@ -83,6 +87,8 @@ pub struct GlobalHookInstallation {
     pub configured_hooks_path: String,
     pub previous_global_hooks_path: Option<String>,
     pub dispatcher_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_path: Option<String>,
     pub files: Vec<HookFile>,
 }
 
@@ -158,13 +164,20 @@ pub struct DetectedHookManager {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HookInstallOptions {
     pub chain_managers: BTreeSet<HookManager>,
+    pub tool_path: Option<PathBuf>,
 }
 
 impl HookInstallOptions {
     pub fn chain(managers: impl IntoIterator<Item = HookManager>) -> Self {
         Self {
             chain_managers: managers.into_iter().collect(),
+            tool_path: None,
         }
+    }
+
+    pub fn with_tool_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tool_path = Some(path.into());
+        self
     }
 }
 
@@ -234,6 +247,7 @@ pub struct HookScopeStatus {
     pub effective_hooks_directory: Option<String>,
     pub chained_hooks_directory: Option<String>,
     pub dispatcher_directory: String,
+    pub tool_path: Option<String>,
     pub managed_files: Vec<String>,
 }
 
@@ -299,6 +313,8 @@ pub enum HookError {
     StaleRepairPlan,
     #[error("the hook installation cannot be repaired automatically: {0}")]
     RepairUnavailable(String),
+    #[error("the Arlott tool path is missing or not executable: {0}")]
+    ToolUnavailable(PathBuf),
 }
 
 struct ManagedLayout {
@@ -383,6 +399,7 @@ struct DispatcherInstall<'a> {
     configured: &'a str,
     previous: Option<&'a str>,
     chain: Option<&'a str>,
+    tool_path: Option<&'a str>,
     files: &'a [HookFile],
 }
 
@@ -466,6 +483,7 @@ impl Git {
         if self.inspect(cwd, cancel).await? != *expected {
             return Err(GitError::Changed.into());
         }
+        let tool_path = resolve_tool_path(options.tool_path.as_deref())?;
         let layout = managed_layout(&expected.location.common_dir)?;
         let _lock = layout.lock_mutation(HookScope::Local)?;
         layout.require_no_pending_removal()?;
@@ -497,6 +515,7 @@ impl Git {
                     configured: &installation.configured_hooks_path,
                     previous: installation.previous_local_hooks_path.as_deref(),
                     chain: Some(&installation.chained_hooks_directory),
+                    tool_path: installation.tool_path.as_deref(),
                     files: &installation.files,
                 },
                 None,
@@ -544,7 +563,8 @@ impl Git {
         let configured_hooks_path = path_to_string(&layout.hooks)?;
         let mut files = Vec::new();
         for event in &events {
-            let content = wrapper_script(&chained_hooks_directory, event);
+            let content =
+                wrapper_script(&chained_hooks_directory, event, tool_path.as_deref());
             files.push(HookFile {
                 event: event.clone(),
                 sha256: digest_hex(&content),
@@ -556,6 +576,7 @@ impl Git {
             previous_local_hooks_path: previous_local.clone(),
             chained_hooks_directory,
             dispatcher_directory: configured_hooks_path.clone(),
+            tool_path: tool_path.clone(),
             files,
         };
         validate_installation(&installation, &layout)?;
@@ -568,6 +589,7 @@ impl Git {
                 configured: &installation.configured_hooks_path,
                 previous: installation.previous_local_hooks_path.as_deref(),
                 chain: Some(&installation.chained_hooks_directory),
+                tool_path: installation.tool_path.as_deref(),
                 files: &installation.files,
             },
             Some(&state_bytes),
@@ -659,6 +681,7 @@ impl Git {
         if !self.worktree_config_enabled(cwd, cancel).await? {
             return Err(HookError::WorktreeConfigRequired);
         }
+        let tool_path = resolve_tool_path(options.tool_path.as_deref())?;
         let layout = worktree_managed_layout(&expected.location.git_dir)?;
         let _lock = layout.lock_mutation(HookScope::Worktree)?;
         layout.require_no_pending_removal()?;
@@ -690,6 +713,7 @@ impl Git {
                     configured: &installation.configured_hooks_path,
                     previous: installation.previous_worktree_hooks_path.as_deref(),
                     chain: Some(&installation.chained_hooks_directory),
+                    tool_path: installation.tool_path.as_deref(),
                     files: &installation.files,
                 },
                 None,
@@ -741,7 +765,8 @@ impl Git {
         let configured_hooks_path = path_to_string(&layout.hooks)?;
         let mut files = Vec::new();
         for event in &events {
-            let content = wrapper_script(&chained_hooks_directory, event);
+            let content =
+                wrapper_script(&chained_hooks_directory, event, tool_path.as_deref());
             files.push(HookFile {
                 event: event.clone(),
                 sha256: digest_hex(&content),
@@ -753,6 +778,7 @@ impl Git {
             previous_worktree_hooks_path: previous_worktree.clone(),
             chained_hooks_directory,
             dispatcher_directory: configured_hooks_path.clone(),
+            tool_path: tool_path.clone(),
             files,
         };
         validate_worktree_installation(&installation, &layout)?;
@@ -765,6 +791,7 @@ impl Git {
                 configured: &installation.configured_hooks_path,
                 previous: installation.previous_worktree_hooks_path.as_deref(),
                 chain: Some(&installation.chained_hooks_directory),
+                tool_path: installation.tool_path.as_deref(),
                 files: &installation.files,
             },
             Some(&state_bytes),
@@ -859,9 +886,27 @@ impl Git {
         consent: GlobalHookConsent,
         cancel: &CancellationToken,
     ) -> Result<GlobalHookInstallOutcome, HookError> {
+        self.install_global_hooks_with_options(
+            cwd,
+            consent,
+            &HookInstallOptions::default(),
+            cancel,
+        )
+        .await
+    }
+
+    /// Install or verify an owned user-global hook dispatcher with options.
+    pub async fn install_global_hooks_with_options(
+        &self,
+        cwd: &Path,
+        consent: GlobalHookConsent,
+        options: &HookInstallOptions,
+        cancel: &CancellationToken,
+    ) -> Result<GlobalHookInstallOutcome, HookError> {
         if !consent.confirmed {
             return Err(HookError::GlobalConsentRequired);
         }
+        let tool_path = resolve_tool_path(options.tool_path.as_deref())?;
         let layout = global_layout()?;
         let parent = layout
             .base
@@ -892,6 +937,7 @@ impl Git {
                     configured: &installation.configured_hooks_path,
                     previous: installation.previous_global_hooks_path.as_deref(),
                     chain: None,
+                    tool_path: installation.tool_path.as_deref(),
                     files: &installation.files,
                 },
                 None,
@@ -933,7 +979,11 @@ impl Git {
         let configured_hooks_path = path_to_string(&layout.hooks)?;
         let mut files = Vec::new();
         for event in DEFAULT_HOOK_EVENTS {
-            let content = global_wrapper_script(previous_global.as_deref(), event);
+            let content = global_wrapper_script(
+                previous_global.as_deref(),
+                event,
+                tool_path.as_deref(),
+            );
             files.push(HookFile {
                 event: (*event).to_owned(),
                 sha256: digest_hex(&content),
@@ -944,6 +994,7 @@ impl Git {
             configured_hooks_path: configured_hooks_path.clone(),
             previous_global_hooks_path: previous_global.clone(),
             dispatcher_directory: configured_hooks_path.clone(),
+            tool_path: tool_path.clone(),
             files,
         };
         validate_global_installation(&installation, &layout)?;
@@ -956,6 +1007,7 @@ impl Git {
                 configured: &installation.configured_hooks_path,
                 previous: installation.previous_global_hooks_path.as_deref(),
                 chain: None,
+                tool_path: installation.tool_path.as_deref(),
                 files: &installation.files,
             },
             Some(&state_bytes),
@@ -1084,16 +1136,20 @@ impl Git {
             configured,
             previous,
             chain,
+            tool_path,
             files,
         } = install;
+        if let Some(tool_path) = tool_path {
+            validate_tool_path(Path::new(tool_path))?;
+        }
         let active = new_state.is_none()
             && self.hooks_path_values(cwd, scope, cancel).await?.as_slice() == [configured];
         let wrappers = files
             .iter()
             .map(|file| {
                 let bytes = match chain {
-                    Some(chain) => wrapper_script(chain, &file.event),
-                    None => global_wrapper_script(previous, &file.event),
+                    Some(chain) => wrapper_script(chain, &file.event, tool_path),
+                    None => global_wrapper_script(previous, &file.event, tool_path),
                 };
                 if digest_hex(&bytes) != file.sha256 {
                     return Err(HookError::InvalidState(
@@ -1481,6 +1537,9 @@ impl Git {
                 "a higher-scope core.hooksPath overrides the Arlott dispatcher".into(),
             ));
         }
+        if let Some(tool) = installation.tool_path.as_deref() {
+            validate_tool_path(Path::new(tool))?;
+        }
         verify_dispatcher_files(layout, &installation.files, false)
     }
 
@@ -1504,6 +1563,9 @@ impl Git {
                     .into(),
             ));
         }
+        if let Some(tool) = installation.tool_path.as_deref() {
+            validate_tool_path(Path::new(tool))?;
+        }
         verify_dispatcher_files(layout, &installation.files, false)
     }
 
@@ -1519,6 +1581,9 @@ impl Git {
             return Err(HookError::OwnershipConflict(
                 "global core.hooksPath was changed outside Arlott".into(),
             ));
+        }
+        if let Some(tool) = installation.tool_path.as_deref() {
+            validate_tool_path(Path::new(tool))?;
         }
         verify_dispatcher_files(layout, &installation.files, false)
     }
@@ -1539,6 +1604,7 @@ impl Git {
             effective_hooks_directory: None,
             chained_hooks_directory: None,
             dispatcher_directory: dispatcher_string.clone(),
+            tool_path: None,
             managed_files: Vec::new(),
         };
         let mut findings = Vec::new();
@@ -1649,6 +1715,7 @@ impl Git {
             }
             Some(installation) => {
                 status.chained_hooks_directory = Some(installation.chained_hooks_directory.clone());
+                status.tool_path = installation.tool_path.clone();
                 status.managed_files = installation
                     .files
                     .iter()
@@ -1690,6 +1757,11 @@ impl Git {
                     });
                 }
                 status.state = HookState::Installed;
+                report_tool_availability(
+                    HookScope::Local,
+                    installation.tool_path.as_deref(),
+                    &mut findings,
+                );
                 let mut config_conflict = false;
                 if local_values.as_slice() != [installation.configured_hooks_path.as_str()] {
                     status.state = HookState::OwnershipConflict;
@@ -1726,7 +1798,11 @@ impl Git {
                         "a managed hook dispatcher file is missing",
                         Some(path_string.clone()),
                     ));
-                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    let content = wrapper_script(
+                        &installation.chained_hooks_directory,
+                        event,
+                        installation.tool_path.as_deref(),
+                    );
                     repairs.push(repair_candidate(
                         HookScope::Local,
                         path_string,
@@ -1746,7 +1822,11 @@ impl Git {
                         "a managed hook dispatcher file was modified",
                         Some(path_string.clone()),
                     ));
-                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    let content = wrapper_script(
+                        &installation.chained_hooks_directory,
+                        event,
+                        installation.tool_path.as_deref(),
+                    );
                     repairs.push(repair_candidate(
                         HookScope::Local,
                         path_string,
@@ -1812,6 +1892,7 @@ impl Git {
             effective_hooks_directory: None,
             chained_hooks_directory: None,
             dispatcher_directory: dispatcher_string.clone(),
+            tool_path: None,
             managed_files: Vec::new(),
         };
         let mut findings = Vec::new();
@@ -1940,6 +2021,7 @@ impl Git {
             }
             Some(installation) => {
                 status.chained_hooks_directory = Some(installation.chained_hooks_directory.clone());
+                status.tool_path = installation.tool_path.clone();
                 status.managed_files = installation
                     .files
                     .iter()
@@ -1979,6 +2061,11 @@ impl Git {
                     });
                 }
                 status.state = HookState::Installed;
+                report_tool_availability(
+                    HookScope::Worktree,
+                    installation.tool_path.as_deref(),
+                    &mut findings,
+                );
                 let mut config_conflict = false;
                 if values.as_slice() != [installation.configured_hooks_path.as_str()] {
                     status.state = HookState::OwnershipConflict;
@@ -2015,7 +2102,11 @@ impl Git {
                         "a managed worktree hook dispatcher file is missing",
                         Some(path_string.clone()),
                     ));
-                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    let content = wrapper_script(
+                        &installation.chained_hooks_directory,
+                        event,
+                        installation.tool_path.as_deref(),
+                    );
                     repairs.push(repair_candidate(
                         HookScope::Worktree,
                         path_string,
@@ -2035,7 +2126,11 @@ impl Git {
                         "a managed worktree hook dispatcher file was modified",
                         Some(path_string.clone()),
                     ));
-                    let content = wrapper_script(&installation.chained_hooks_directory, event);
+                    let content = wrapper_script(
+                        &installation.chained_hooks_directory,
+                        event,
+                        installation.tool_path.as_deref(),
+                    );
                     repairs.push(repair_candidate(
                         HookScope::Worktree,
                         path_string,
@@ -2103,6 +2198,7 @@ impl Git {
                         effective_hooks_directory: None,
                         chained_hooks_directory: None,
                         dispatcher_directory: String::new(),
+                        tool_path: None,
                         managed_files: Vec::new(),
                     },
                     findings,
@@ -2120,6 +2216,7 @@ impl Git {
             effective_hooks_directory: None,
             chained_hooks_directory: None,
             dispatcher_directory: dispatcher_string.clone(),
+            tool_path: None,
             managed_files: Vec::new(),
         };
         let mut findings = Vec::new();
@@ -2199,6 +2296,7 @@ impl Git {
             }
             Some(installation) => {
                 status.chained_hooks_directory = installation.previous_global_hooks_path.clone();
+                status.tool_path = installation.tool_path.clone();
                 status.managed_files = installation
                     .files
                     .iter()
@@ -2238,6 +2336,11 @@ impl Git {
                     });
                 }
                 status.state = HookState::Installed;
+                report_tool_availability(
+                    HookScope::Global,
+                    installation.tool_path.as_deref(),
+                    &mut findings,
+                );
                 let mut config_conflict = false;
                 if values.as_slice() != [installation.configured_hooks_path.as_str()] {
                     status.state = HookState::OwnershipConflict;
@@ -2266,6 +2369,7 @@ impl Git {
                     let content = global_wrapper_script(
                         installation.previous_global_hooks_path.as_deref(),
                         event,
+                        installation.tool_path.as_deref(),
                     );
                     repairs.push(repair_candidate(
                         HookScope::Global,
@@ -2289,6 +2393,7 @@ impl Git {
                     let content = global_wrapper_script(
                         installation.previous_global_hooks_path.as_deref(),
                         event,
+                        installation.tool_path.as_deref(),
                     );
                     repairs.push(repair_candidate(
                         HookScope::Global,
@@ -2762,6 +2867,7 @@ fn validate_installation(
             "installation state has no chained hooks directory".into(),
         ));
     }
+    validate_recorded_tool_path(installation.tool_path.as_deref())?;
     validate_installation_files(&installation.files)
 }
 
@@ -2787,6 +2893,7 @@ fn validate_worktree_installation(
             "worktree installation state has no chained hooks directory".into(),
         ));
     }
+    validate_recorded_tool_path(installation.tool_path.as_deref())?;
     validate_installation_files(&installation.files)
 }
 
@@ -2807,7 +2914,21 @@ fn validate_global_installation(
             "global installation state belongs to a different dispatcher directory".into(),
         ));
     }
+    validate_recorded_tool_path(installation.tool_path.as_deref())?;
     validate_installation_files(&installation.files)
+}
+
+fn validate_recorded_tool_path(tool_path: Option<&str>) -> Result<(), HookError> {
+    if let Some(tool_path) = tool_path
+        && (tool_path.trim().is_empty()
+            || !Path::new(tool_path).is_absolute()
+            || tool_path.contains(['\n', '\r', '\0']))
+    {
+        return Err(HookError::InvalidState(
+            "installation state has an invalid Arlott tool path".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_installation_files(files: &[HookFile]) -> Result<(), HookError> {
@@ -3313,21 +3434,35 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn wrapper_script(previous_directory: &str, event: &str) -> Vec<u8> {
+fn wrapper_script(
+    previous_directory: &str,
+    event: &str,
+    tool_path: Option<&str>,
+) -> Vec<u8> {
     let original = if previous_directory.ends_with('/') {
         format!("{previous_directory}{event}")
     } else {
         format!("{previous_directory}/{event}")
     };
     let original = shell_single_quote(&original);
+    let dispatch = match tool_path {
+        Some(tool) => dispatcher_invocation(tool, event, "$original"),
+        None => format!(
+            "if [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+        ),
+    };
     format!(
-        "#!/bin/sh\n# Arlott owned hook dispatcher v1. Do not edit.\n# Event: {event}\noriginal='{original}'\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+        "#!/bin/sh\n# Arlott owned hook dispatcher v2. Do not edit.\n# Event: {event}\noriginal='{original}'\n{dispatch}"
     )
     .into_bytes()
 }
 
-fn global_wrapper_script(previous_global: Option<&str>, event: &str) -> Vec<u8> {
-    let body = match previous_global {
+fn global_wrapper_script(
+    previous_global: Option<&str>,
+    event: &str,
+    tool_path: Option<&str>,
+) -> Vec<u8> {
+    let resolve = match previous_global {
         Some(previous) if Path::new(previous).is_absolute() => {
             let original = if previous.ends_with('/') {
                 format!("{previous}{event}")
@@ -3335,24 +3470,75 @@ fn global_wrapper_script(previous_global: Option<&str>, event: &str) -> Vec<u8> 
                 format!("{previous}/{event}")
             };
             let original = shell_single_quote(&original);
-            format!(
-                "original='{original}'\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
-            )
+            format!("original='{original}'\n")
         }
         Some(previous) => {
             let previous = shell_single_quote(previous);
             format!(
-                "previous='{previous}'\nroot=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0\noriginal=\"$root/$previous/{event}\"\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+                "previous='{previous}'\nroot=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0\noriginal=\"$root/$previous/{event}\"\n"
             )
         }
         None => format!(
-            "common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0\noriginal=\"$common/hooks/{event}\"\nif [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
+            "common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0\noriginal=\"$common/hooks/{event}\"\n"
         ),
     };
+    let body = match tool_path {
+        Some(tool) => dispatcher_invocation(tool, event, "$original"),
+        None => {
+            "if [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n".into()
+        }
+    };
     format!(
-        "#!/bin/sh\n# Arlott owned global hook dispatcher v1. Do not edit.\n# Event: {event}\n{body}"
+        "#!/bin/sh\n# Arlott owned global hook dispatcher v2. Do not edit.\n# Event: {event}\n{resolve}{body}"
     )
     .into_bytes()
+}
+
+fn dispatcher_invocation(tool: &str, event: &str, original: &str) -> String {
+    let tool = shell_single_quote(tool);
+    format!(
+        "tool='{tool}'\nif [ -n \"${{ARLOTT_HOOK_ACTIVE:-}}\" ]; then\n  exit 0\nfi\nif [ ! -x \"$tool\" ]; then\n  printf 'Arlott hook dispatcher: tool %s is unavailable\\n' \"$tool\" >&2\n  exit 3\nfi\nexec \"$tool\" hooks run {event} --forward \"{original}\" -- \"$@\"\n"
+    )
+}
+
+fn resolve_tool_path(path: Option<&Path>) -> Result<Option<String>, HookError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    validate_tool_path(path)?;
+    let canonical = dunce::canonicalize(path)
+        .map_err(|_| HookError::ToolUnavailable(path.to_path_buf()))?;
+    Ok(Some(path_to_string(&canonical)?))
+}
+
+fn validate_tool_path(path: &Path) -> Result<(), HookError> {
+    let metadata = fs::metadata(path).map_err(|_| HookError::ToolUnavailable(path.to_path_buf()))?;
+    if !metadata.is_file() || !is_executable(&metadata) {
+        return Err(HookError::ToolUnavailable(path.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn tool_path_available(tool: &str) -> bool {
+    validate_tool_path(Path::new(tool)).is_ok()
+}
+
+fn report_tool_availability(
+    scope: HookScope,
+    tool_path: Option<&str>,
+    findings: &mut Vec<HookFinding>,
+) {
+    if let Some(tool) = tool_path
+        && !tool_path_available(tool)
+    {
+        findings.push(finding(
+            scope,
+            "hook.tool_unavailable",
+            HookSeverity::Error,
+            "the recorded Arlott tool path is missing or not executable",
+            Some(tool.to_owned()),
+        ));
+    }
 }
 
 fn shell_single_quote(value: &str) -> String {

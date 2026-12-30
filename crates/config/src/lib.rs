@@ -2,6 +2,7 @@
 
 mod commit;
 mod exceptions;
+mod hooks;
 mod parse;
 mod projects;
 mod release;

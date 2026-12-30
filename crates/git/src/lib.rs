@@ -7,6 +7,7 @@ pub mod desktop;
 mod graph;
 mod graph_queries;
 mod history;
+mod hook_tasks;
 pub mod history_ops;
 mod hooks;
 mod process;
@@ -18,6 +19,10 @@ pub mod worktree_effect;
 
 use arlott_application::git::{
     Head, ObjectId, ReadError, RepositoryLocation, RepositoryReader, RepositorySnapshot,
+};
+pub use hook_tasks::{
+    HookForwardOutcome, HookRunError, HookRunOutcome, HookTaskResult, HookTaskStatus,
+    PrePushRecord, forward_hook, parse_pre_push_records, read_bounded_input, run_hook_tasks,
 };
 pub use hooks::{
     DetectedHookManager, GlobalHookConsent, GlobalHookInstallOutcome, GlobalHookInstallation,

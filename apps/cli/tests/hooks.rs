@@ -1305,3 +1305,163 @@ fn worktree_doctor_and_repair_require_extension_and_fresh_digest() {
     assert!(!state_path.exists());
     assert!(!dispatcher.exists());
 }
+
+fn shell_executable() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        return Some(PathBuf::from("sh"));
+    }
+    #[cfg(windows)]
+    {
+        let output = Command::new("git").args(["--exec-path"]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let exec_path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+        let git_root = exec_path.parent()?.parent()?.parent()?;
+        for candidate in [
+            git_root.join("usr").join("bin").join("sh.exe"),
+            git_root.join("bin").join("sh.exe"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+}
+
+#[test]
+fn pre_push_wrapper_forwards_stdin_arguments_and_blocking_exit() {
+    let fixture = Fixture::new();
+    let head = fixture.commit_file("base.txt", "base\n");
+    let remote = fixture.root.join("remote with space.git");
+    fs::create_dir(&remote).expect("remote directory");
+    fixture.git_ok_in(
+        &remote,
+        &["init", "--bare", "--initial-branch=main", "--template="],
+    );
+    let remote_text = path_slash(&remote);
+    fixture.git_ok(&["remote", "add", "origin", &remote_text]);
+
+    let args_file = fixture.root.join("pre-push-args.txt");
+    let stdin_file = fixture.root.join("pre-push-stdin.txt");
+    let count_file = fixture.root.join("pre-push-count.txt");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" \"$2\" \"$#\" > '{}'\ncat > '{}'\nprintf 'ran\\n' >> '{}'\nprintf 'hook-stdout\\n'\nprintf 'hook-stderr\\n' >&2\nexit 7\n",
+        path_slash(&args_file),
+        path_slash(&stdin_file),
+        path_slash(&count_file),
+    );
+    write_hook(
+        &fixture.repository.join(".git/hooks"),
+        "pre-push",
+        &script,
+    );
+    json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+
+    let push = fixture.try_git(&["push", "origin", "main"]);
+    assert!(!push.status.success(), "blocking pre-push must fail push");
+    let stderr = contents(&push.stderr);
+    assert!(contents(&push.stdout).contains("hook-stdout"));
+    assert!(stderr.contains("hook-stderr"), "stderr was: {stderr}");
+    let args = log_lines(&args_file);
+    assert_eq!(args, ["origin", remote_text.as_str(), "2"]);
+    let stdin = fs::read_to_string(&stdin_file).expect("forwarded pre-push stdin");
+    let lines = stdin.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>();
+    assert_eq!(lines.len(), 1, "stdin was: {stdin}");
+    let fields = lines[0].split(' ').collect::<Vec<_>>();
+    assert_eq!(fields.len(), 4, "stdin was: {stdin}");
+    assert_eq!(fields[0], "refs/heads/main");
+    assert_eq!(fields[1], head);
+    assert_eq!(fields[2], "refs/heads/main");
+    assert_eq!(fields[3], "0000000000000000000000000000000000000000");
+    assert_eq!(
+        log_lines(&count_file),
+        ["ran"],
+        "the original hook must be forwarded exactly once"
+    );
+}
+
+#[test]
+fn hooks_run_denies_untrusted_tasks_and_skips_recursion() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    fs::write(
+        fixture.repository.join("arlott.yaml"),
+        "version: 1\nhooks:\n  pre-commit:\n    - id: mutate\n      executable: git\n      args: [tag, should-not-exist]\n",
+    )
+    .expect("hook config");
+
+    let denied = json(&fixture.arlott(&["hooks", "run", "pre-commit", "--json"]), 4);
+    assert_eq!(denied["command"], "hooks run");
+    assert_eq!(denied["data"]["tasks"][0]["id"], "mutate");
+    assert_eq!(denied["data"]["tasks"][0]["status"], "trust_denied");
+    assert_eq!(fixture.git_ok(&["tag", "--list"]), "");
+
+    let recursion = fixture
+        .arlott_command(&fixture.repository)
+        .env("ARLOTT_HOOK_ACTIVE", "1")
+        .args(["hooks", "run", "pre-commit", "--json"])
+        .output()
+        .expect("recursion run");
+    let recursion = json(&recursion, 0);
+    assert_eq!(recursion["data"]["skippedRecursion"], true);
+    assert_eq!(recursion["data"]["tasks"], serde_json::json!([]));
+    assert_eq!(fixture.git_ok(&["tag", "--list"]), "");
+}
+
+#[test]
+fn commit_message_editor_runs_are_serialized() {
+    let Some(shell) = shell_executable() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    let log = fixture.root.join("editor.log");
+    let script_path = fixture.root.join("forward.sh");
+    let script = format!(
+        "#!/bin/sh\nprintf 'start\\n' >> '{}'\nsleep 1\nprintf 'end\\n' >> '{}'\n",
+        path_slash(&log),
+        path_slash(&log),
+    );
+    fs::write(&script_path, script).expect("forward script");
+    let shell_text = shell.to_string_lossy().into_owned();
+    let script_text = script_path.to_string_lossy().into_owned();
+    let log_text = log.to_string_lossy().into_owned();
+    let spawn = || {
+        fixture
+            .arlott_command(&fixture.repository)
+            .args([
+                "hooks",
+                "run",
+                "commit-msg",
+                "--forward",
+                &shell_text,
+                &script_text,
+                &log_text,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn commit-msg hook")
+    };
+    let mut first = spawn();
+    for _ in 0..200 {
+        if log_lines(&log).first().is_some_and(|line| line == "start") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(log_lines(&log), ["start"]);
+    let second = spawn();
+    let first_status = first.wait().expect("wait first editor run");
+    let second_output = second.wait_with_output().expect("wait second editor run");
+    assert!(first_status.success(), "first commit-msg run failed");
+    assert!(
+        second_output.status.success(),
+        "second commit-msg run failed: {}",
+        contents(&second_output.stderr)
+    );
+    assert_eq!(log_lines(&log), ["start", "end", "start", "end"]);
+}
