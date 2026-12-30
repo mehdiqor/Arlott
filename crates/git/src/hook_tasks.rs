@@ -22,10 +22,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::{
-        OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore,
-        OwnedSemaphorePermit,
-    },
+    sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore},
     task::JoinSet,
     time::sleep,
 };
@@ -345,9 +342,7 @@ pub async fn run_hook_tasks(
     let mut ready: VecDeque<usize> = tasks
         .iter()
         .enumerate()
-        .filter_map(|(index, _)| {
-            (!filtered[index] && remaining[index] == 0).then_some(index)
-        })
+        .filter_map(|(index, _)| (!filtered[index] && remaining[index] == 0).then_some(index))
         .collect();
     let mut in_flight = JoinSet::new();
     let mut cancelled = false;
@@ -471,7 +466,10 @@ fn block_dependents(
         results[index] = Some(HookTaskResult::simple(
             task,
             HookTaskStatus::Skipped,
-            format!("skipped because dependency {} did not succeed", tasks[failed].id),
+            format!(
+                "skipped because dependency {} did not succeed",
+                tasks[failed].id
+            ),
         ));
         stack.extend(dependents[index].iter().copied());
     }
@@ -485,7 +483,7 @@ fn build_outcome(
 ) -> HookRunOutcome {
     let tasks = results
         .into_iter()
-        .zip(tasks.into_iter())
+        .zip(tasks)
         .map(|(result, task)| {
             result.unwrap_or_else(|| {
                 HookTaskResult::simple(&task, HookTaskStatus::Skipped, "task was not executed")
@@ -528,34 +526,36 @@ fn build_outcome(
 }
 
 fn cancelled_task(task: &HookTask) -> HookTaskResult {
-    HookTaskResult::simple(task, HookTaskStatus::Cancelled, "hook execution was cancelled")
+    HookTaskResult::simple(
+        task,
+        HookTaskStatus::Cancelled,
+        "hook execution was cancelled",
+    )
 }
 
 async fn acquire_access(
     shared: &SharedRun,
     task: &HookTask,
-) -> Result<(Option<OwnedSemaphorePermit>, AccessGuard), HookTaskResult> {
+) -> Option<(Option<OwnedSemaphorePermit>, AccessGuard)> {
     if task.access == HookTaskAccess::ReadOnly {
         let permit = tokio::select! {
             biased;
-            () = shared.cancel.cancelled() => return Err(cancelled_task(task)),
-            permit = shared.read_slots.clone().acquire_owned() => {
-                permit.map_err(|_| cancelled_task(task))?
-            }
+            () = shared.cancel.cancelled() => return None,
+            permit = shared.read_slots.clone().acquire_owned() => permit.ok()?,
         };
         let guard = tokio::select! {
             biased;
-            () = shared.cancel.cancelled() => return Err(cancelled_task(task)),
+            () = shared.cancel.cancelled() => return None,
             guard = shared.lock.clone().read_owned() => guard,
         };
-        Ok((Some(permit), AccessGuard::Read(guard)))
+        Some((Some(permit), AccessGuard::Read(guard)))
     } else {
         let guard = tokio::select! {
             biased;
-            () = shared.cancel.cancelled() => return Err(cancelled_task(task)),
+            () = shared.cancel.cancelled() => return None,
             guard = shared.lock.clone().write_owned() => guard,
         };
-        Ok((None, AccessGuard::Write(guard)))
+        Some((None, AccessGuard::Write(guard)))
     }
 }
 
@@ -563,9 +563,8 @@ async fn execute_task(shared: Arc<SharedRun>, task: HookTask) -> HookTaskResult 
     if shared.cancel.is_cancelled() {
         return cancelled_task(&task);
     }
-    let (_read_slot, _guard) = match acquire_access(&shared, &task).await {
-        Ok(access) => access,
-        Err(result) => return result,
+    let Some((_read_slot, _guard)) = acquire_access(&shared, &task).await else {
+        return cancelled_task(&task);
     };
     if shared.cancel.is_cancelled() {
         return cancelled_task(&task);
@@ -574,11 +573,12 @@ async fn execute_task(shared: Arc<SharedRun>, task: HookTask) -> HookTaskResult 
         return execute_builtin(&shared, &task, builtin).await;
     }
     let executable = task.executable.as_deref().unwrap_or_default();
-    if let Err(error) = shared.authorizer.authorize(shared.event, &task, &shared.args) {
+    if let Err(error) = shared
+        .authorizer
+        .authorize(shared.event, &task, &shared.args)
+    {
         let (status, message) = match error {
-            HookTaskAuthorizationError::Denied(message) => {
-                (HookTaskStatus::TrustDenied, message)
-            }
+            HookTaskAuthorizationError::Denied(message) => (HookTaskStatus::TrustDenied, message),
             HookTaskAuthorizationError::Unavailable(message) => {
                 (HookTaskStatus::TrustUnavailable, message)
             }
@@ -731,11 +731,7 @@ async fn execute_builtin(
             let message = match read_message(&path) {
                 Ok(message) => message,
                 Err(error) => {
-                    return HookTaskResult::simple(
-                        task,
-                        HookTaskStatus::Failed,
-                        error.to_string(),
-                    );
+                    return HookTaskResult::simple(task, HookTaskStatus::Failed, error.to_string());
                 }
             };
             findings_result(task, shared.validation.validate_commit(&message))
@@ -815,9 +811,7 @@ async fn execute_builtin(
 }
 
 fn findings_result(task: &HookTask, findings: Vec<HookTaskMessage>) -> HookTaskResult {
-    let failed = findings
-        .iter()
-        .any(|finding| finding.severity == "error");
+    let failed = findings.iter().any(|finding| finding.severity == "error");
     HookTaskResult {
         id: task.id.clone(),
         status: if failed {
@@ -963,7 +957,8 @@ fn glob_components(pattern: &[&str], path: &[&str]) -> bool {
             let Some((candidate, remaining)) = path.split_first() else {
                 return false;
             };
-            glob_component(part.as_bytes(), candidate.as_bytes()) && glob_components(rest, remaining)
+            glob_component(part.as_bytes(), candidate.as_bytes())
+                && glob_components(rest, remaining)
         }
     }
 }
@@ -1053,12 +1048,11 @@ async fn run_process(
         () = sleep(timeout) => Err(ProcessFailure::TimedOut),
         output = async {
             let writer = async {
-                if let Some(mut stdin) = stdin.take() {
-                    if let Err(error) = stdin.write_all(input).await {
-                        if error.kind() != io::ErrorKind::BrokenPipe {
-                            return Err(ProcessFailure::Failure(error.to_string()));
-                        }
-                    }
+                if let Some(mut stdin) = stdin.take()
+                    && let Err(error) = stdin.write_all(input).await
+                    && error.kind() != io::ErrorKind::BrokenPipe
+                {
+                    return Err(ProcessFailure::Failure(error.to_string()));
                 }
                 Ok(())
             };

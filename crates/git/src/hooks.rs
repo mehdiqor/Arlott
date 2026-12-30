@@ -563,8 +563,7 @@ impl Git {
         let configured_hooks_path = path_to_string(&layout.hooks)?;
         let mut files = Vec::new();
         for event in &events {
-            let content =
-                wrapper_script(&chained_hooks_directory, event, tool_path.as_deref());
+            let content = wrapper_script(&chained_hooks_directory, event, tool_path.as_deref());
             files.push(HookFile {
                 event: event.clone(),
                 sha256: digest_hex(&content),
@@ -765,8 +764,7 @@ impl Git {
         let configured_hooks_path = path_to_string(&layout.hooks)?;
         let mut files = Vec::new();
         for event in &events {
-            let content =
-                wrapper_script(&chained_hooks_directory, event, tool_path.as_deref());
+            let content = wrapper_script(&chained_hooks_directory, event, tool_path.as_deref());
             files.push(HookFile {
                 event: event.clone(),
                 sha256: digest_hex(&content),
@@ -886,13 +884,8 @@ impl Git {
         consent: GlobalHookConsent,
         cancel: &CancellationToken,
     ) -> Result<GlobalHookInstallOutcome, HookError> {
-        self.install_global_hooks_with_options(
-            cwd,
-            consent,
-            &HookInstallOptions::default(),
-            cancel,
-        )
-        .await
+        self.install_global_hooks_with_options(cwd, consent, &HookInstallOptions::default(), cancel)
+            .await
     }
 
     /// Install or verify an owned user-global hook dispatcher with options.
@@ -979,11 +972,8 @@ impl Git {
         let configured_hooks_path = path_to_string(&layout.hooks)?;
         let mut files = Vec::new();
         for event in DEFAULT_HOOK_EVENTS {
-            let content = global_wrapper_script(
-                previous_global.as_deref(),
-                event,
-                tool_path.as_deref(),
-            );
+            let content =
+                global_wrapper_script(previous_global.as_deref(), event, tool_path.as_deref());
             files.push(HookFile {
                 event: (*event).to_owned(),
                 sha256: digest_hex(&content),
@@ -3434,11 +3424,7 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn wrapper_script(
-    previous_directory: &str,
-    event: &str,
-    tool_path: Option<&str>,
-) -> Vec<u8> {
+fn wrapper_script(previous_directory: &str, event: &str, tool_path: Option<&str>) -> Vec<u8> {
     let original = if previous_directory.ends_with('/') {
         format!("{previous_directory}{event}")
     } else {
@@ -3447,9 +3433,9 @@ fn wrapper_script(
     let original = shell_single_quote(&original);
     let dispatch = match tool_path {
         Some(tool) => dispatcher_invocation(tool, event, "$original"),
-        None => format!(
-            "if [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n"
-        ),
+        None => {
+            "if [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n".to_owned()
+        }
     };
     format!(
         "#!/bin/sh\n# Arlott owned hook dispatcher v2. Do not edit.\n# Event: {event}\noriginal='{original}'\n{dispatch}"
@@ -3484,9 +3470,7 @@ fn global_wrapper_script(
     };
     let body = match tool_path {
         Some(tool) => dispatcher_invocation(tool, event, "$original"),
-        None => {
-            "if [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n".into()
-        }
+        None => "if [ -x \"$original\" ]; then\n  exec \"$original\" \"$@\"\nfi\nexit 0\n".into(),
     };
     format!(
         "#!/bin/sh\n# Arlott owned global hook dispatcher v2. Do not edit.\n# Event: {event}\n{resolve}{body}"
@@ -3506,13 +3490,14 @@ fn resolve_tool_path(path: Option<&Path>) -> Result<Option<String>, HookError> {
         return Ok(None);
     };
     validate_tool_path(path)?;
-    let canonical = dunce::canonicalize(path)
-        .map_err(|_| HookError::ToolUnavailable(path.to_path_buf()))?;
+    let canonical =
+        dunce::canonicalize(path).map_err(|_| HookError::ToolUnavailable(path.to_path_buf()))?;
     Ok(Some(path_to_string(&canonical)?))
 }
 
 fn validate_tool_path(path: &Path) -> Result<(), HookError> {
-    let metadata = fs::metadata(path).map_err(|_| HookError::ToolUnavailable(path.to_path_buf()))?;
+    let metadata =
+        fs::metadata(path).map_err(|_| HookError::ToolUnavailable(path.to_path_buf()))?;
     if !metadata.is_file() || !is_executable(&metadata) {
         return Err(HookError::ToolUnavailable(path.to_path_buf()));
     }

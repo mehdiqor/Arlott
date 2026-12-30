@@ -19,9 +19,7 @@ impl EffectiveConfig {
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("task-{}", index + 1));
-                let builtin = task["builtin"]
-                    .as_str()
-                    .and_then(BuiltinHookTask::parse);
+                let builtin = task["builtin"].as_str().and_then(BuiltinHookTask::parse);
                 let executable = task["executable"].as_str().map(str::to_owned);
                 let access = match task["access"].as_str() {
                     Some(value) => HookTaskAccess::parse(value).unwrap_or_default(),
@@ -46,11 +44,8 @@ impl EffectiveConfig {
 
     /// Build the validation context for built-in hook tasks.
     pub fn hook_validation(&self) -> Result<HookValidation, ConfigError> {
-        let exceptions = crate::exceptions::parse(
-            self.value(),
-            &self.provenance,
-            Path::new("arlott.yaml"),
-        )?;
+        let exceptions =
+            crate::exceptions::parse(self.value(), &self.provenance, Path::new("arlott.yaml"))?;
         Ok(HookValidation::new(
             self.commit_policy()?,
             self.branch_severity(),

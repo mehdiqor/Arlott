@@ -1025,7 +1025,10 @@ fn write_hook_run_text(writer: &mut impl Write, data: &Value) -> io::Result<()> 
             }
         }
         if status != "success" && status != "filtered" {
-            if let Some(message) = task["message"].as_str().filter(|message| !message.is_empty()) {
+            if let Some(message) = task["message"]
+                .as_str()
+                .filter(|message| !message.is_empty())
+            {
                 writeln!(writer, "{status} {id}: {message}")?;
             } else {
                 writeln!(writer, "{status} {id}")?;

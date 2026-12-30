@@ -99,4 +99,6 @@ Exceptions are taken from the independently supplied trusted policy. Only specif
 | monorepo | strategy, projects, version files, dependency edges and tag templates |
 | execution | preferred mode, timeout and worktree path template within externally allowed limits |
 
+Executable hook tasks run only after a matching content-bound trust grant; built-in hook tasks use the repository validation policy. Hook task arguments remain redacted in `config show` output.
+
 No credentials or trust grants belong in these files. Test round trips, unsupported schema, duplicate documents and an attempted relaxation of CI rules.

@@ -220,7 +220,7 @@ fn hook_worker() {
             let (milliseconds, marker) = specification
                 .split_once('|')
                 .expect("spawn-sleeper milliseconds|marker");
-            StdCommand::new(std::env::current_exe().expect("worker executable"))
+            let mut child = StdCommand::new(std::env::current_exe().expect("worker executable"))
                 .args([
                     "hook_worker",
                     "--exact",
@@ -234,6 +234,7 @@ fn hook_worker() {
                 .stderr(Stdio::null())
                 .spawn()
                 .expect("spawn sleeper child");
+            let _ = child.wait();
         } else if let Some(text) = action.strip_prefix("stdout:") {
             let mut stdout = std::io::stdout().lock();
             writeln!(stdout, "{text}").expect("write stdout");
@@ -351,9 +352,8 @@ async fn runs_read_only_tasks_concurrently_with_a_bound_and_reports_declaration_
             String::from_utf8_lossy(&task.stdout)
         );
     }
-    let intervals = ["a", "b", "c", "d", "e"].map(|id| {
-        timeline(&fixture.repository.join(format!("work/{id}/time.log")))
-    });
+    let intervals = ["a", "b", "c", "d", "e"]
+        .map(|id| timeline(&fixture.repository.join(format!("work/{id}/time.log"))));
     let mut events = Vec::new();
     for (start, end) in intervals {
         events.push((start, 1));
@@ -366,7 +366,10 @@ async fn runs_read_only_tasks_concurrently_with_a_bound_and_reports_declaration_
         active += delta;
         peak = peak.max(active);
     }
-    assert_eq!(peak, 4, "read-only concurrency must be bounded to four tasks");
+    assert_eq!(
+        peak, 4,
+        "read-only concurrency must be bounded to four tasks"
+    );
     assert!(
         elapsed < Duration::from_millis(2_100),
         "five 500ms tasks with four slots should finish in about two waves, took {elapsed:?}"
@@ -649,8 +652,7 @@ async fn filters_pre_push_tasks_using_all_records_and_pre_commit_tasks_using_sta
     let mut unstaged_docs = worker_task("unstaged-docs", &["append:ran.log|ran"]);
     unstaged_docs.include = vec!["docs/untracked.md".to_owned()];
     unstaged_docs.working_directory = Some("work/unstaged-docs".to_owned());
-    fs::create_dir_all(fixture.repository.join("work/unstaged-docs"))
-        .expect("unstaged-docs dir");
+    fs::create_dir_all(fixture.repository.join("work/unstaged-docs")).expect("unstaged-docs dir");
     let outcome = run_hook_tasks(
         &fixture.git,
         &fixture.location,
@@ -673,7 +675,12 @@ async fn filters_pre_push_tasks_using_all_records_and_pre_commit_tasks_using_sta
         [HookTaskStatus::Success, HookTaskStatus::Filtered]
     );
     assert!(fixture.repository.join("work/staged-src/ran.log").is_file());
-    assert!(!fixture.repository.join("work/unstaged-docs/ran.log").exists());
+    assert!(
+        !fixture
+            .repository
+            .join("work/unstaged-docs/ran.log")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -716,7 +723,10 @@ async fn trust_denial_and_unavailability_block_side_effects_with_distinct_exits(
     .expect("unavailable run");
     assert_eq!(outcome.exit_code, 3);
     assert_eq!(outcome.tasks[0].status, HookTaskStatus::TrustUnavailable);
-    assert!(!marker.exists(), "task must not run without trust infrastructure");
+    assert!(
+        !marker.exists(),
+        "task must not run without trust infrastructure"
+    );
 }
 
 #[tokio::test]
@@ -764,6 +774,51 @@ async fn forwards_original_arguments_and_stdin_and_preserves_nonzero_exit() {
     .await
     .expect("missing forwarded hook");
     assert_eq!(missing.exit_code, 0);
+}
+
+#[tokio::test]
+async fn missing_executable_fails_the_task_and_blocks_dependents() {
+    let fixture = Fixture::new();
+    let mut missing = worker_task("missing", &["stdout:never"]);
+    missing.executable = Some(
+        fixture
+            .root
+            .join("missing-task-binary")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let marker = fixture.marker("missing-dependent");
+    let mut dependent = worker_task(
+        "dependent",
+        &[format!(
+            "append:{}|ran",
+            marker.to_string_lossy().replace('\\', "/")
+        )],
+    );
+    dependent.after = vec!["missing".to_owned()];
+    let outcome = run_hook_tasks(
+        &fixture.git,
+        &fixture.location,
+        HookEvent::PreCommit,
+        vec![missing, dependent],
+        &HookValidation::default_policy(),
+        &[],
+        &[],
+        Arc::new(Allow),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("missing executable run");
+    assert_eq!(outcome.exit_code, 1);
+    assert_eq!(outcome.tasks[0].status, HookTaskStatus::Failed);
+    assert!(
+        outcome.tasks[0]
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("could not start"))
+    );
+    assert_eq!(outcome.tasks[1].status, HookTaskStatus::Skipped);
+    assert!(!marker.exists());
 }
 
 #[tokio::test]

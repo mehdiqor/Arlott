@@ -277,7 +277,18 @@ async fn execute(
             event,
             forward,
             args,
-        } => run_event(command, &event, forward.as_deref(), &args, directory, git, cancel).await,
+        } => {
+            run_event(
+                command,
+                &event,
+                forward.as_deref(),
+                &args,
+                directory,
+                git,
+                cancel,
+            )
+            .await
+        }
     }
 }
 
@@ -310,8 +321,7 @@ async fn run_event(
         Err(error) => return Err(Diagnostic::config(&error)),
     };
     let (tasks, validation, policy_digest) = if let Some(path) = config {
-        let document =
-            arlott_config::read(&path).map_err(|error| Diagnostic::config(&error))?;
+        let document = arlott_config::read(&path).map_err(|error| Diagnostic::config(&error))?;
         let effective = arlott_config::resolve(&document, None, &[], None)
             .map_err(|error| Diagnostic::config(&error))?;
         let tasks = effective
@@ -328,18 +338,14 @@ async fn run_event(
             String::new(),
         )
     };
-    let stdin = if (event.receives_stdin() || forward.is_some())
-        && !std::io::stdin().is_terminal()
+    let stdin = if (event.receives_stdin() || forward.is_some()) && !std::io::stdin().is_terminal()
     {
         read_bounded_input(std::io::stdin().lock())
             .map_err(|error| Diagnostic::invocation(error.to_string()))?
     } else {
         Vec::new()
     };
-    let _editor_lock = if matches!(
-        event,
-        HookEvent::PrepareCommitMsg | HookEvent::CommitMsg
-    ) {
+    let _editor_lock = if matches!(event, HookEvent::PrepareCommitMsg | HookEvent::CommitMsg) {
         Some(acquire_editor_lock(&location.git_dir)?)
     } else {
         None
@@ -402,7 +408,11 @@ async fn run_event(
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     });
-    Ok(Report::HookRun { command, data, exit })
+    Ok(Report::HookRun {
+        command,
+        data,
+        exit,
+    })
 }
 
 struct CliHookAuthorizer {
@@ -462,9 +472,8 @@ impl HookTaskAuthorizer for CliHookAuthorizer {
             dependencies: Vec::new(),
             capabilities,
         };
-        let redactor = Redactor::for_environment(&[]).map_err(|error| {
-            HookTaskAuthorizationError::Unavailable(error.to_string())
-        })?;
+        let redactor = Redactor::for_environment(&[])
+            .map_err(|error| HookTaskAuthorizationError::Unavailable(error.to_string()))?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| HookTaskAuthorizationError::Unavailable("system clock is invalid".into()))?

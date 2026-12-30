@@ -14,4 +14,4 @@ Record the prior value, scope, absence and dispatcher fingerprint at install tim
 
 In a disposable repository install twice over a known custom path. Remove once and verify exact restoration. Repeat with an external path change between installation and removal. The newer setting must survive. Revisit when changing [hook chaining](../HOOKS.md), global installation or linked worktree support.
 
-The [dispatcher implementation note](owned-hook-dispatcher.md) records the verified local, per-worktree and global installations, manager detection, higher-scope conflict handling, repair plans and remaining T12/T13 work.
+The [dispatcher implementation note](owned-hook-dispatcher.md) records the verified local, per-worktree and global installations, manager detection, higher-scope conflict handling, repair plans and remaining T12 work. [Hook task execution](hook-task-execution.md) records the T13 task graph and forwarding verification.

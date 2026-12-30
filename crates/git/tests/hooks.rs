@@ -1256,6 +1256,63 @@ async fn doctor_reports_unexpected_files_broken_chains_and_stale_state() {
 }
 
 #[tokio::test]
+async fn doctor_reports_unavailable_recorded_tool_without_offering_repair() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n", "fixture: base");
+    fs::create_dir_all(fixture.repository.join(".git/hooks")).expect("default hooks directory");
+    let tool = fixture.temp.path().join("arlott-tool");
+    fs::write(&tool, "#!/bin/sh\nexit 0\n").expect("recorded tool");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("executable tool");
+    }
+    let git = Git::default();
+    let cancel = CancellationToken::new();
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect before install");
+    git.install_hooks_with_options(
+        &expected,
+        &HookInstallOptions::default().with_tool_path(&tool),
+        &cancel,
+    )
+    .await
+    .expect("install dispatcher with recorded tool");
+    let expected = git
+        .inspect(&fixture.repository, &cancel)
+        .await
+        .expect("inspect after install");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("healthy tool status");
+    assert!(
+        status
+            .findings
+            .iter()
+            .all(|finding| finding.severity != HookSeverity::Error)
+    );
+    assert!(status.repair.is_none());
+
+    fs::remove_file(&tool).expect("remove recorded tool");
+    let status = git
+        .inspect_hooks(&expected, &cancel)
+        .await
+        .expect("unavailable tool status");
+    assert!(
+        status
+            .findings
+            .iter()
+            .any(|finding| finding.scope == HookScope::Local
+                && finding.code == "hook.tool_unavailable"
+                && finding.severity == HookSeverity::Error)
+    );
+    assert!(status.repair.is_none());
+}
+
+#[tokio::test]
 async fn doctor_repairs_missing_dispatcher_directory_and_non_executable_wrappers() {
     let fixture = Fixture::new();
     fixture.commit_file("base.txt", "base\n", "fixture: base");

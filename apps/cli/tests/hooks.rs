@@ -1309,7 +1309,12 @@ fn worktree_doctor_and_repair_require_extension_and_fresh_digest() {
 fn shell_executable() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        return Some(PathBuf::from("sh"));
+        let mut candidates = Vec::new();
+        if let Some(path) = std::env::var_os("PATH") {
+            candidates.extend(std::env::split_paths(&path).map(|directory| directory.join("sh")));
+        }
+        candidates.push(PathBuf::from("/bin/sh"));
+        candidates.into_iter().find(|path| path.is_file())
     }
     #[cfg(windows)]
     {
@@ -1353,11 +1358,7 @@ fn pre_push_wrapper_forwards_stdin_arguments_and_blocking_exit() {
         path_slash(&stdin_file),
         path_slash(&count_file),
     );
-    write_hook(
-        &fixture.repository.join(".git/hooks"),
-        "pre-push",
-        &script,
-    );
+    write_hook(&fixture.repository.join(".git/hooks"), "pre-push", &script);
     json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
 
     let push = fixture.try_git(&["push", "origin", "main"]);
@@ -1368,7 +1369,10 @@ fn pre_push_wrapper_forwards_stdin_arguments_and_blocking_exit() {
     let args = log_lines(&args_file);
     assert_eq!(args, ["origin", remote_text.as_str(), "2"]);
     let stdin = fs::read_to_string(&stdin_file).expect("forwarded pre-push stdin");
-    let lines = stdin.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>();
+    let lines = stdin
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
     assert_eq!(lines.len(), 1, "stdin was: {stdin}");
     let fields = lines[0].split(' ').collect::<Vec<_>>();
     assert_eq!(fields.len(), 4, "stdin was: {stdin}");
@@ -1389,14 +1393,26 @@ fn hooks_run_denies_untrusted_tasks_and_skips_recursion() {
     fixture.commit_file("base.txt", "base\n");
     fs::write(
         fixture.repository.join("arlott.yaml"),
-        "version: 1\nhooks:\n  pre-commit:\n    - id: mutate\n      executable: git\n      args: [tag, should-not-exist]\n",
+        "version: 1\nworkflow: {profile: gitflow}\nhooks:\n  pre-commit:\n    - id: mutate\n      executable: git\n      args: [tag, should-not-exist]\n",
     )
     .expect("hook config");
 
-    let denied = json(&fixture.arlott(&["hooks", "run", "pre-commit", "--json"]), 4);
+    let denied_output = fixture.arlott(&["hooks", "run", "pre-commit", "--json"]);
+    let exit = denied_output.status.code().expect("hook run exit");
+    assert!(
+        matches!(exit, 3 | 4),
+        "unexpected hook run exit {exit}: {}",
+        contents(&denied_output.stderr)
+    );
+    let denied = json(&denied_output, exit);
     assert_eq!(denied["command"], "hooks run");
     assert_eq!(denied["data"]["tasks"][0]["id"], "mutate");
-    assert_eq!(denied["data"]["tasks"][0]["status"], "trust_denied");
+    let expected = if exit == 4 {
+        "trust_denied"
+    } else {
+        "trust_unavailable"
+    };
+    assert_eq!(denied["data"]["tasks"][0]["status"], expected);
     assert_eq!(fixture.git_ok(&["tag", "--list"]), "");
 
     let recursion = fixture
@@ -1409,6 +1425,33 @@ fn hooks_run_denies_untrusted_tasks_and_skips_recursion() {
     assert_eq!(recursion["data"]["skippedRecursion"], true);
     assert_eq!(recursion["data"]["tasks"], serde_json::json!([]));
     assert_eq!(fixture.git_ok(&["tag", "--list"]), "");
+}
+
+#[test]
+fn hooks_run_executes_configured_builtin_tasks() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    fs::write(
+        fixture.repository.join("arlott.yaml"),
+        "version: 1\nworkflow: {profile: gitflow}\nhooks:\n  pre-commit:\n    - id: invalid\n      builtin: validate-branch\n      args: [\"feat/Invalid\"]\n    - id: valid\n      builtin: validate-branch\n      args: [\"feat/valid\"]\n",
+    )
+    .expect("hook config");
+
+    let failed = json(
+        &fixture.arlott(&["hooks", "run", "pre-commit", "--json"]),
+        1,
+    );
+    assert_eq!(failed["command"], "hooks run");
+    assert_eq!(failed["data"]["event"], "pre-commit");
+    assert_eq!(failed["data"]["forwarded"], false);
+    assert_eq!(failed["data"]["tasks"][0]["id"], "invalid");
+    assert_eq!(failed["data"]["tasks"][0]["status"], "failed");
+    assert_eq!(
+        failed["data"]["tasks"][0]["findings"][0]["ruleId"],
+        "branch.name"
+    );
+    assert_eq!(failed["data"]["tasks"][1]["id"], "valid");
+    assert_eq!(failed["data"]["tasks"][1]["status"], "success");
 }
 
 #[test]

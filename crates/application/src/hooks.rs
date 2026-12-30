@@ -237,12 +237,8 @@ impl HookValidation {
     }
 
     pub fn validate_history(&self, range: &Range, now: i64) -> Vec<HookTaskMessage> {
-        let validation: Validation = crate::history::validate_range(
-            range,
-            &self.policy,
-            &self.exceptions,
-            now,
-        );
+        let validation: Validation =
+            crate::history::validate_range(range, &self.policy, &self.exceptions, now);
         validation
             .findings
             .into_iter()
