@@ -6,11 +6,15 @@ Use the [Git hook contracts](https://git-scm.com/docs/githooks) for arguments, s
 
 1. Discover the effective hooks directory and origin of each setting, including global, repository and worktree configuration. Check existing scripts and Husky, Lefthook or pre-commit ownership.
 2. Default to local installation. Present an integration snippet for an existing manager or an explicit chaining plan. Refuse collisions without a choice. Per-worktree installation is explicit, requires `extensions.worktreeConfig=true`, stays isolated to that checkout and chains the effective lower-scope hooks directory. Global installation needs separate consent and must leave unrelated repositories inactive.
-3. Record previous value, scope, absence, dispatcher identity and checksums outside tracked files. Prepare executable LF wrappers, verify the tool path and write atomically. Roll back owned writes on failure. Reinstalling an identical version is a no-op.
+3. Record previous value, scope, absence, dispatcher identity and checksums outside tracked files. Prepare executable LF wrappers, verify the tool path and write atomically. Record installation intent before writing wrappers. Keep the prior Git hooks active until all owned wrappers verify. Reinstalling an identical version is a no-op.
 4. Forward original arguments and input. For pre-push spool bounded data once and replay it to each consumer. Guard against recursion. Serialize commit message editors. Preserve nonzero blocking exits.
 5. Doctor reports broken paths, changed scripts, stale versions and unavailable tools. Repair shows a diff. On uninstall verify live ownership, record removal intent, restore the previous Git setting, and then remove matching owned wrappers. Preserve external edits and report ownership conflicts.
 
 Use `arlott hooks status`, `hooks doctor`, `hooks repair --digest DIGEST`, `hooks install [--chain MANAGER]` and `hooks uninstall` for repository scope. Pass `--worktree` to `install` or `uninstall` for checkout-local configuration; installation requires `extensions.worktreeConfig=true` and otherwise exits 6. Pass `--global` to `install` or `uninstall` for user-global configuration; global installation also requires explicit `--consent-global`.
+
+If an install was interrupted, `hooks doctor` reports `hook.install_pending`. Rerun the original `hooks install` command with the same scope and required consent flags. Arlott resumes verified staging or finalizes an already active dispatcher.
+
+If a repair was interrupted, doctor reports `hook.repair_pending` and shows the original approval digest and remaining changes. Rerun `hooks repair --digest DIGEST` from the checkout that approved it. Arlott accepts wrappers that still match the approved input or have already reached the approved result. If a newer edit blocks the retry, doctor reports `hook.repair_stale` and offers a fresh plan. Review the current diff and approve its new digest, or restore the original inputs to resume the old approval.
 
 If an uninstall was interrupted, `hooks doctor` reports `hook.removal_pending`. Rerun `hooks uninstall` with the original scope. A pending removal prevents reinstall and repair in that scope. If the setting or wrapper contents changed externally, or a wrapper is no longer executable, resolve the reported ownership conflict before retrying.
 

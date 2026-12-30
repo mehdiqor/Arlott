@@ -179,7 +179,7 @@ fn write_hook(directory: &Path, name: &str, contents: &str) -> PathBuf {
 
 fn append_hook_script(log: &Path, label: &str) -> String {
     let log = path_slash(log);
-    format!("#!/bin/sh\nprintf '{label}\\n' >> '{log}'\n")
+    format!("#!/bin/sh\nprintf '%s\\n' '{label}' >> '{log}'\n")
 }
 
 fn log_lines(path: &Path) -> Vec<String> {
@@ -329,6 +329,308 @@ fn local_install_is_idempotent_chains_hooks_and_uninstalls() {
         ["pre-commit", "pre-commit", "pre-commit"],
         "uninstall restores the pre-existing default hook"
     );
+}
+
+#[test]
+fn install_resumes_verified_partial_wrappers_in_each_scope() {
+    for (flag, base, lock) in [
+        ("--local", ".git/arlott", ".git/config.lock"),
+        (
+            "--worktree",
+            ".git/arlott/worktree",
+            ".git/config.worktree.lock",
+        ),
+        ("--global", "../arlott", "../.gitconfig.lock"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.git_ok(&["config", "extensions.worktreeConfig", "true"]);
+        fixture.commit_file("base.txt", "base\n");
+        let prior = fixture.repository.join("prior hooks");
+        let log = fixture.repository.join("hook.log");
+        write_hook(&prior, "pre-commit", &append_hook_script(&log, flag));
+        let prior_path = path_slash(&prior);
+        fixture.git_ok(&["config", flag, "core.hooksPath", &prior_path]);
+        let mut install = vec!["hooks", "install", "--json"];
+        let mut uninstall = vec!["hooks", "uninstall", "--json"];
+        if flag != "--local" {
+            install.push(flag);
+            uninstall.push(flag);
+        }
+        if flag == "--global" {
+            install.push("--consent-global");
+        }
+        let lock = fixture.repository.join(lock);
+        fs::write(&lock, []).expect("simulate competing Git config writer");
+        assert!(!fixture.arlott(&install).status.success());
+        fs::remove_file(lock).expect("release Git config lock");
+        let base = fixture.repository.join(base);
+        let pending = base.join("hook-installing.json");
+        assert!(pending.is_file());
+        assert!(!base.join("hook-installation.json").exists());
+        let edited = base.join("hooks/commit-msg");
+        let original = fs::read(&edited).expect("staged wrapper");
+        let missing = base.join("hooks/pre-commit");
+        fs::remove_file(&missing).expect("simulate interrupted wrapper staging");
+        fs::write(&edited, b"# external edit\n").expect("edit staged wrapper");
+
+        fixture.commit_file("during.txt", "during\n");
+        assert_eq!(log_lines(&log), [flag]);
+        let doctor = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+        assert!(
+            doctor["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|finding| finding["ruleId"] == "hook.install_pending")
+        );
+        assert_eq!(
+            json(&fixture.arlott(&uninstall), 6)["diagnostics"][0]["key"],
+            "hooks.ownership_conflict"
+        );
+        assert_eq!(
+            json(&fixture.arlott(&install), 6)["diagnostics"][0]["key"],
+            "hooks.ownership_conflict"
+        );
+        assert_eq!(
+            fs::read(&edited).expect("preserved edit"),
+            b"# external edit\n"
+        );
+        assert!(!missing.exists());
+
+        fs::write(edited, original).expect("restore matching staged wrapper");
+        assert_eq!(json(&fixture.arlott(&install), 0)["data"]["changed"], true);
+        assert_eq!(json(&fixture.arlott(&install), 0)["data"]["changed"], false);
+        assert!(!pending.exists());
+        assert!(missing.is_file());
+        fixture.commit_file("after.txt", "after\n");
+        assert_eq!(log_lines(&log), [flag, flag]);
+    }
+}
+
+#[test]
+fn repair_digest_binds_exact_wrapper_bytes() {
+    let fixture = Fixture::new();
+    fixture.commit_file("base.txt", "base\n");
+    json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+    let wrapper = fixture.repository.join(".git/arlott/hooks/pre-commit");
+    fs::write(&wrapper, b"# edit\n").expect("edit wrapper");
+    let before = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+    let digest = before["data"]["repair"]["digest"]
+        .as_str()
+        .expect("repair digest");
+
+    fs::write(&wrapper, b"# edit\r\n").expect("change exact bytes only");
+    let after = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+    let fresh = after["data"]["repair"]["digest"]
+        .as_str()
+        .expect("fresh digest");
+    assert_ne!(digest, fresh);
+    assert_eq!(
+        before["data"]["repair"]["changes"][0]["diff"],
+        after["data"]["repair"]["changes"][0]["diff"]
+    );
+    let stale = json(
+        &fixture.arlott(&["hooks", "repair", "--digest", digest, "--json"]),
+        6,
+    );
+    assert_eq!(stale["diagnostics"][0]["key"], "hooks.stale_repair_plan");
+    assert_eq!(fs::read(wrapper).expect("preserved edit"), b"# edit\r\n");
+    assert_eq!(
+        json(
+            &fixture.arlott(&["hooks", "repair", "--digest", fresh, "--json"]),
+            0
+        )["data"]["repaired"],
+        true
+    );
+}
+
+#[cfg(unix)]
+fn hook_crash(fixture: &Fixture, args: &[&str], script: &str, environment: &[(&str, &str)]) {
+    use std::{
+        env,
+        os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    };
+
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("locate Git");
+    assert!(git.status.success());
+    let bin = fixture.root.join("fixture bin");
+    fs::create_dir(&bin).expect("Git proxy directory");
+    let proxy = bin.join("git");
+    fs::write(&proxy, script).expect("Git crash proxy");
+    fs::set_permissions(proxy, fs::Permissions::from_mode(0o700)).expect("executable proxy");
+    let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(
+        &env::var_os("PATH").expect("fixture PATH"),
+    )))
+    .expect("prefixed PATH");
+    let output = fixture
+        .arlott_command(&fixture.repository)
+        .env("PATH", path)
+        .env("ARLOTT_FIXTURE_REAL_GIT", contents(&git.stdout).trim())
+        .envs(environment.iter().copied())
+        .args(args)
+        .output()
+        .expect("run interrupted hook command");
+    assert_eq!(
+        output.status.signal(),
+        Some(9),
+        "{}",
+        contents(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_resumes_after_process_death_before_and_after_git_activation() {
+    for point in ["before", "after"] {
+        let fixture = Fixture::new();
+        fixture.commit_file("base.txt", "base\n");
+        let log = fixture.repository.join("hook.log");
+        write_hook(
+            &fixture.repository.join(".git/hooks"),
+            "pre-commit",
+            &append_hook_script(&log, point),
+        );
+        let args = ["hooks", "install", "--json"];
+        let script = r#"#!/bin/sh
+if [ "$1" = config ] && [ "$2" = --local ] && [ "$3" = core.hooksPath ]; then
+    if [ "$ARLOTT_FIXTURE_CRASH" = after ]; then
+        "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+    fi
+    kill -KILL "$PPID"
+    exit 0
+fi
+exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
+"#;
+        hook_crash(&fixture, &args, script, &[("ARLOTT_FIXTURE_CRASH", point)]);
+
+        let base = fixture.repository.join(".git/arlott");
+        assert!(base.join("hook-installing.json").is_file());
+        assert!(!base.join("hook-installation.json").exists());
+        assert_eq!(fixture.local_hooks_path().is_some(), point == "after");
+        fixture.commit_file("during.txt", "during\n");
+        assert_eq!(log_lines(&log), [point]);
+        assert_eq!(json(&fixture.arlott(&args), 0)["data"]["changed"], true);
+        assert_eq!(json(&fixture.arlott(&args), 0)["data"]["changed"], false);
+        assert!(base.join("hook-installation.json").is_file());
+        assert!(!base.join("hook-installing.json").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn repair_resumes_original_approval_after_process_death_between_wrappers() {
+    for use_fresh_approval in [false, true] {
+        let fixture = Fixture::new();
+        fixture.commit_file("base.txt", "base\n");
+        json(
+            &fixture.arlott(&["hooks", "install", "--global", "--consent-global", "--json"]),
+            0,
+        );
+        json(&fixture.arlott(&["hooks", "install", "--json"]), 0);
+        let first = fixture.repository.join(".git/arlott/hooks/commit-msg");
+        let second = fixture.root.join("arlott/hooks/pre-commit");
+        let original_first = fs::read(&first).expect("commit-msg wrapper");
+        let original_second = fs::read(&second).expect("pre-commit wrapper");
+        fs::remove_file(&first).expect("missing first wrapper");
+        fs::remove_file(&second).expect("missing second wrapper");
+        let preview = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+        let digest = preview["data"]["repair"]["digest"]
+            .as_str()
+            .expect("approved digest");
+        let args = ["hooks", "repair", "--digest", digest, "--json"];
+        let script = r#"#!/bin/sh
+if [ -f "$ARLOTT_FIXTURE_FIRST" ] && [ ! -e "$ARLOTT_FIXTURE_SECOND" ]; then
+    kill -KILL "$PPID"
+    exit 0
+fi
+exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
+"#;
+        hook_crash(
+            &fixture,
+            &args,
+            script,
+            &[
+                (
+                    "ARLOTT_FIXTURE_FIRST",
+                    first.to_str().expect("first wrapper path"),
+                ),
+                (
+                    "ARLOTT_FIXTURE_SECOND",
+                    second.to_str().expect("second wrapper path"),
+                ),
+            ],
+        );
+
+        let journal = fixture.repository.join(".git/arlott-hook-repair.json");
+        assert!(journal.is_file());
+        assert_eq!(
+            fs::read(&first).expect("first repaired wrapper"),
+            original_first
+        );
+        assert!(!second.exists());
+        let pending = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+        assert_eq!(pending["data"]["repair"]["digest"], digest);
+        assert_eq!(
+            pending["data"]["repair"]["changes"]
+                .as_array()
+                .expect("remaining changes")
+                .len(),
+            1
+        );
+        assert!(
+            pending["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|finding| finding["ruleId"] == "hook.repair_pending")
+        );
+
+        fs::write(&second, b"# external edit\n").expect("external wrapper edit");
+        assert_eq!(
+            json(&fixture.arlott(&args), 6)["diagnostics"][0]["key"],
+            "hooks.stale_repair_plan"
+        );
+        assert_eq!(
+            fs::read(&second).expect("preserved external edit"),
+            b"# external edit\n"
+        );
+        let replacement = json(&fixture.arlott(&["hooks", "doctor", "--json"]), 1);
+        let fresh = replacement["data"]["repair"]["digest"]
+            .as_str()
+            .expect("replacement digest");
+        assert_ne!(fresh, digest);
+        assert!(
+            replacement["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .any(|finding| finding["ruleId"] == "hook.repair_stale")
+        );
+        let approval = if use_fresh_approval {
+            fresh
+        } else {
+            fs::remove_file(&second).expect("restore approved missing state");
+            digest
+        };
+        let confirmed = ["hooks", "repair", "--digest", approval, "--json"];
+        assert_eq!(
+            json(&fixture.arlott(&confirmed), 0)["data"]["repaired"],
+            true
+        );
+        assert!(!journal.exists());
+        assert_eq!(
+            fs::read(first).expect("first owned wrapper"),
+            original_first
+        );
+        assert_eq!(
+            fs::read(second).expect("second owned wrapper"),
+            original_second
+        );
+        assert_eq!(json(&fixture.arlott(&args), 0)["data"]["repaired"], false);
+    }
 }
 
 #[test]
