@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "SQLite migrations, operation journals and atomic revisions for Arlott."
+readme = "../../README.md"
+repository.workspace = true
 
 [dependencies]
 arlott-application.workspace = true

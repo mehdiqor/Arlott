@@ -18,6 +18,7 @@ Install [rustup](https://rustup.rs/) and the platform's native linker. On Window
 cargo fetch --locked
 cargo build --workspace --locked
 node scripts/check-architecture.mjs
+node scripts/check-package-metadata.mjs
 node --test scripts/architecture.test.mjs
 ```
 

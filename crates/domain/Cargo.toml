@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Validated domain types and deterministic rules for Arlott Git and workflow checks."
+readme = "../../README.md"
+repository.workspace = true
 
 [dependencies]
 regex.workspace = true

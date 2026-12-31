@@ -1,10 +1,16 @@
 # Packaging and provider preflight
 
-**Status** · Partial verification
+**Status** · Partial verification; D01 package archives verified locally on macOS ARM64
 
-**Reviewed** · 2026-12-26
+**Reviewed** · 2026-12-31
 
-**Area and references** · T04, R04, R06, R16, [distribution](../DISTRIBUTION.md), [providers](../PROVIDERS.md), [cross-machine handoff](../STATE-MANAGEMENT.md)
+**Area and references** · T04, D01, R04, R06, R16, [distribution](../DISTRIBUTION.md), [providers](../PROVIDERS.md), [cross-machine handoff](../STATE-MANAGEMENT.md)
+
+## Cargo archive license and metadata verification
+
+D01 closed the gap where every workspace archive omitted both license texts and descriptive metadata. `[workspace.package]` now declares the repository, and each member declares its own description, `readme = "../../README.md"` and inherited repository and license fields. Cargo silently ignores parent-directory paths in `include` and `license-file` carries only one text, so each member carries byte-identical `LICENSE-MIT` and `LICENSE-APACHE` copies at its package root. `scripts/check-package-metadata.mjs` runs in Workspace CI and rejects missing or drifted copies, missing readme or description, a wrong SPDX expression, repository mismatch or a `license-file` override.
+
+On macOS ARM64 with Rust 1.100.1, `cargo package --workspace --locked --offline --allow-dirty` packaged and verified all eight workspace archives without descriptive-metadata warnings. Every archive contained `LICENSE-MIT`, `LICENSE-APACHE` and `README.md`; generated manifests declared the description, `readme = "README.md"`, `license = "MIT OR Apache-2.0"` and repository. Extracted license bytes matched the repository copies. `LICENSE-MIT` records the copyright holder as Mehdi Ghorbani with year 2026; confirm with the publisher before release. Desktop installers remain part of T31 qualification and were outside this crate packaging check. The historical probes below retain their original findings.
 
 ## Cargo and target evidence
 
@@ -12,7 +18,7 @@ On macOS ARM64, Rust 1.100.1 and Git 2.48.1, `cargo package --workspace --locked
 
 | Target | Evidence | Remaining prerequisites |
 |---|---|---|
-| macOS ARM64 | Cargo workspace packaging and a local CLI install | Bundle both license texts in every crate. Verify the Developer ID, notarization and Cask publisher workflow in staging. |
+| macOS ARM64 | Cargo workspace packaging with both license texts and a local CLI install | Verify the Developer ID, notarization and Cask publisher workflow in staging. |
 | macOS x64 | No native packaging probe | Use a clean x64 runner and verify the same signed archive, installer and Cask path. |
 | Windows x64 and ARM64 | [Windows x64 Cargo verification and local CLI install](#windows-x64-cargo-probe) | Use clean runners for both architectures. Verify Authenticode, installer behavior and WinGet, Scoop and Chocolatey IDs and submission access. |
 | Linux glibc x64 and ARM64 | No native packaging probe | Use clean glibc runners for both architectures. Verify installer prerequisites, package signing and the APT, RPM, Flatpak and Arch staging channels. |
@@ -44,4 +50,4 @@ A disposable bare remote accepted the first of two ordinary Git pushes from sibl
 
 ## Revisit when
 
-Use authorized disposable projects and two identities on each provider. Capture the review key and revision, test approval and required-check visibility for that revision, then verify checkpoint branch creation, normal advancement and denied competing access under actual namespace policies. Record sanitized results before locking T10 or T18 contracts. Use evidence-only recovery when the host cannot enforce the checkpoint boundary.
+Use authorized disposable projects and two identities on each provider. Capture the review key and revision, test approval and required-check visibility for that revision, then verify checkpoint branch creation, normal advancement and denied competing access under actual namespace policies. Record sanitized results before locking T10 or T18 contracts. Use evidence-only recovery when the host cannot enforce the checkpoint boundary. Revisit the package metadata check if a new workspace member is added or a package needs an additional license text; keep the member license copies byte-identical to the repository files.

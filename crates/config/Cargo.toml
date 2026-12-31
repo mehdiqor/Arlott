@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "YAML and JSON policy parsing, schema validation and migration previews for Arlott."
+readme = "../../README.md"
+repository.workspace = true
 
 [dependencies]
 arlott-application.workspace = true

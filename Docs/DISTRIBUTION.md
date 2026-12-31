@@ -27,7 +27,7 @@ Apply the [product model](PRODUCT.md) across all channels. Check that release ar
 ## Dual-license release checks
 
 - Use the exact [Cargo SPDX expression](https://doc.rust-lang.org/cargo/reference/manifest.html#the-license-and-license-file-fields) `MIT OR Apache-2.0`. Set `license = "MIT OR Apache-2.0"` under `[workspace.package]` and opt first-party member crates into inheritance with `license.workspace = true` under `[package]`. Check each published manifest, including the Rust SDK.
-- Include `LICENSE-MIT` and `LICENSE-APACHE` in the source repository and distribute both texts with each first-party crate, binary archive and installer. Verify the actual packaged contents. Workspace inheritance alone does not establish that both texts were bundled.
+- Include `LICENSE-MIT` and `LICENSE-APACHE` in the source repository and distribute both texts with each first-party crate, binary archive and installer. Verify the actual packaged contents. Workspace inheritance alone does not establish that both texts were bundled. Cargo ignores parent-directory paths in `include`, so each workspace crate carries byte-identical license copies checked by `node scripts/check-package-metadata.mjs`; the CLI preview archives verify their bundled copies while building.
 - Confirm the MIT copyright holder and year before release. Review third-party terms, attribution and applicable NOTICE files independently. Flag missing texts or incorrect metadata before promotion.
 
 ## Channel contracts

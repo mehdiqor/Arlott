@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Cross-platform Git client and workflow manager for terminals, hooks and CI."
+readme = "../../README.md"
+repository.workspace = true
 
 [dependencies]
 arlott-application.workspace = true

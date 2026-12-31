@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Application handlers, ports and projections shared by Arlott's CLI and desktop."
+readme = "../../README.md"
+repository.workspace = true
 
 [dependencies]
 arlott-domain.workspace = true

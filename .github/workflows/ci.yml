@@ -24,6 +24,7 @@ jobs:
           package-manager-cache: false
       - run: cargo fetch --locked
       - run: node scripts/check-architecture.mjs
+      - run: node scripts/check-package-metadata.mjs
       - run: node --test scripts/architecture.test.mjs
       - run: cargo fmt --all -- --check
       - run: cargo build --workspace --locked

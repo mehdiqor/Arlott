@@ -18,6 +18,7 @@ Build a read-only path from the terminal to a real Git repository. Prove process
 - [ ] **T04 · Prototype registry packaging and provider evidence retrieval in disposable environments.** R04 R06 R16 · Requires T01.
   - Document per-target blockers, PR identity, supported scopes and checkpoint permissions before locking interfaces.
   - Partial. [Preflight evidence](knowledge/packaging-provider-preflight.md) records macOS ARM64 and Windows x64 GNU workspace package verification and local CLI installation, Windows archive inspection, exact public index results, a local checkpoint race and provider permission candidates. Hosted sandbox permissions, registry name and publisher confirmation, and clean native staging remain open.
+  - D01 closed the crate archive license and metadata gap: all eight archives now include both license texts and `README.md`, with description, readme, license and repository metadata. `node scripts/check-package-metadata.mjs` checks the workspace copies and runs in Workspace CI. [Archive verification](knowledge/packaging-provider-preflight.md#cargo-archive-license-and-metadata-verification).
 
 ## M2 · Policy and validation
 

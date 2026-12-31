@@ -7,7 +7,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Git and CI | [Why incomplete history must block a required check](git-shallow-history.md) | Verified | R13, T02, T07, L03, L07 |
 | Git backend | [Keep Git observations tied to the selected checkout](git-snapshot-observation.md) | Verified | R13, T02 |
 | CLI and CI | [Require an explicit source branch on detached HEAD](cli-branch-context.md) | Verified | R01, R12, T03, L01, L02 |
-| Distribution and providers | [Packaging and provider preflight](packaging-provider-preflight.md) | Partial verification | R04, R06, R16, T04 |
+| Distribution and providers | [Packaging and provider preflight](packaging-provider-preflight.md) | Partial verification; package archives verified locally on macOS | R04, R06, R16, T04, D01 |
 | Configuration | [Resolve both formats through one policy schema](configuration-policy-resolution.md) | Verified | R03, T05 |
 | Commit validation | [Evaluate breaking syntax and required scope independently](commit-message-policy.md) | Verified | R05, T06, L05 |
 | Review checks | [Bind exceptions to one rule and exact subject](review-exception-boundaries.md) | Verified | R02, R05, T07, L05, L06 |
