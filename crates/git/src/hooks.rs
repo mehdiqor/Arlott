@@ -1170,10 +1170,8 @@ impl Git {
             verify_dispatcher_files(layout, files, false)?;
             self.verify_dispatcher_config(cwd, scope, previous, chain, cancel)
                 .await?;
-            let config = hook_config_args(scope, layout)?;
-            let mut args = config.iter().map(String::as_str).collect::<Vec<_>>();
-            args.extend(["core.hooksPath", configured]);
-            self.checked(cwd, &args, cancel).await?;
+            self.replace_hook_config(cwd, scope, layout, previous, Some(configured), cancel)
+                .await?;
         }
         self.verify_dispatcher_config(
             cwd,
@@ -1232,13 +1230,8 @@ impl Git {
                     "core.hooksPath changed while verifying the dispatcher".into(),
                 ));
             }
-            let config = hook_config_args(scope, layout)?;
-            let mut args = config.iter().map(String::as_str).collect::<Vec<_>>();
-            match previous {
-                Some(value) => args.extend(["core.hooksPath", value]),
-                None => args.extend(["--fixed-value", "--unset-all", "core.hooksPath", configured]),
-            }
-            self.checked(cwd, &args, cancel).await?;
+            self.replace_hook_config(cwd, scope, layout, Some(configured), previous, cancel)
+                .await?;
         }
 
         let values = self.hooks_path_values(cwd, scope, cancel).await?;
@@ -1266,6 +1259,93 @@ impl Git {
         ignore_missing(fs::remove_dir(&layout.hooks))?;
         fs::remove_file(&layout.removal)?;
         let _ = fs::remove_dir(&layout.base);
+        Ok(())
+    }
+
+    async fn replace_hook_config(
+        &self,
+        cwd: &Path,
+        scope: HookScope,
+        layout: &ManagedLayout,
+        expected: Option<&str>,
+        replacement: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), HookError> {
+        let target = hook_config_target(scope, layout, cwd)?;
+        let target = canonical_git_config_path(&target)?;
+        let snapshot = read_git_config_bytes(&target)?;
+        let current = self.hooks_path_values(cwd, scope, cancel).await?;
+        if !current.iter().map(String::as_str).eq(expected) {
+            return Err(HookError::OwnershipConflict(
+                "core.hooksPath was changed outside Arlott".into(),
+            ));
+        }
+        if expected.is_none() && replacement.is_none() {
+            return Ok(());
+        }
+        let original_permissions = match fs::metadata(&target) {
+            Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(HookError::InvalidState(
+                        "the Git configuration path is not a regular file".into(),
+                    ));
+                }
+                Some(metadata.permissions())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let parent = target.parent().ok_or_else(|| {
+            HookError::InvalidState("the Git configuration path has no parent directory".into())
+        })?;
+        check_hook_cancellation(cancel)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".arlott-hook-config-");
+        if original_permissions.is_none() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o666));
+            }
+        }
+        let temporary = builder.tempfile_in(parent)?;
+        let temporary = temporary.into_temp_path();
+        let temporary_ref: &Path = temporary.as_ref();
+        if let Some(bytes) = &snapshot {
+            fs::write(temporary_ref, bytes)?;
+        }
+        let temporary_path = path_to_string(temporary_ref)?;
+        let mut args = vec!["config", "--file", temporary_path.as_str()];
+        match replacement {
+            Some(value) => args.extend(["core.hooksPath", value]),
+            None => {
+                let expected = expected.ok_or_else(|| {
+                    HookError::InvalidState(
+                        "cannot remove an absent hook configuration value".into(),
+                    )
+                })?;
+                args.extend(["--fixed-value", "--unset-all", "core.hooksPath", expected]);
+            }
+        }
+        self.checked(cwd, &args, cancel).await?;
+        if let Some(permissions) = original_permissions.as_ref() {
+            fs::set_permissions(temporary_ref, permissions.clone())?;
+        }
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(temporary_ref)?
+            .sync_all()?;
+        check_hook_cancellation(cancel)?;
+        let _lock = lock_git_config(&target)?;
+        if read_git_config_bytes(&target)? != snapshot {
+            return Err(HookError::OwnershipConflict(
+                "core.hooksPath was changed outside Arlott".into(),
+            ));
+        }
+        temporary
+            .persist(&target)
+            .map_err(|error| HookError::Io(error.error))?;
         Ok(())
     }
 
@@ -2560,20 +2640,126 @@ fn check_hook_cancellation(cancel: &CancellationToken) -> Result<(), HookError> 
     Ok(())
 }
 
-fn hook_config_args(scope: HookScope, layout: &ManagedLayout) -> Result<Vec<String>, HookError> {
-    let mut args = vec!["config".into()];
+struct GitConfigLock {
+    path: PathBuf,
+}
+
+impl Drop for GitConfigLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn lock_git_config(target: &Path) -> Result<GitConfigLock, HookError> {
+    let mut lock_name = target.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    let path = PathBuf::from(lock_name);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(&path) {
+        Ok(_) => Ok(GitConfigLock { path }),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(
+            HookError::OwnershipConflict("Git configuration is locked by another process".into()),
+        ),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn hook_config_target(
+    scope: HookScope,
+    layout: &ManagedLayout,
+    cwd: &Path,
+) -> Result<PathBuf, HookError> {
     match scope {
-        HookScope::Local => args.push("--local".into()),
-        HookScope::Global => args.push("--global".into()),
+        HookScope::Local => Ok(layout
+            .base
+            .parent()
+            .ok_or_else(|| HookError::InvalidState("local hook base has no parent".into()))?
+            .join("config")),
         HookScope::Worktree => {
             let git_dir = layout.base.ancestors().nth(2).ok_or_else(|| {
                 HookError::InvalidState("worktree hook base has no Git directory".into())
             })?;
-            args.push("--file".into());
-            args.push(path_to_string(&git_dir.join("config.worktree"))?);
+            Ok(git_dir.join("config.worktree"))
         }
+        HookScope::Global => global_git_config_path(cwd),
     }
-    Ok(args)
+}
+
+fn global_git_config_path(cwd: &Path) -> Result<PathBuf, HookError> {
+    if let Some(configured) = nonempty_env("GIT_CONFIG_GLOBAL") {
+        let path = PathBuf::from(configured);
+        return Ok(if path.is_absolute() {
+            path
+        } else {
+            cwd.join(path)
+        });
+    }
+    let home = nonempty_env("HOME")
+        .or_else(|| nonempty_env("USERPROFILE"))
+        .ok_or_else(|| {
+            HookError::InvalidState(
+                "cannot determine the user home directory for global Git configuration".into(),
+            )
+        })?;
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Err(HookError::InvalidState(
+            "the user home directory is not absolute".into(),
+        ));
+    }
+    let home_config = home.join(".gitconfig");
+    let xdg_config = nonempty_env("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"))
+        .join("git")
+        .join("config");
+    if home_config.try_exists()? || !xdg_config.try_exists()? {
+        Ok(home_config)
+    } else {
+        Ok(xdg_config)
+    }
+}
+
+fn canonical_git_config_path(path: &Path) -> Result<PathBuf, HookError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            let resolved = dunce::canonicalize(path).map_err(|_| {
+                HookError::InvalidState("the Git configuration path cannot be resolved".into())
+            })?;
+            if fs::metadata(&resolved).is_ok_and(|metadata| !metadata.is_file()) {
+                return Err(HookError::InvalidState(
+                    "the Git configuration path is not a regular file".into(),
+                ));
+            }
+            Ok(resolved)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().ok_or_else(|| {
+                HookError::InvalidState("the Git configuration path has no parent".into())
+            })?;
+            let parent = dunce::canonicalize(parent)?;
+            let name = path.file_name().ok_or_else(|| {
+                HookError::InvalidState("the Git configuration path has no file name".into())
+            })?;
+            Ok(parent.join(name))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_git_config_bytes(path: &Path) -> Result<Option<Vec<u8>>, HookError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn require_hook_manager_consent(

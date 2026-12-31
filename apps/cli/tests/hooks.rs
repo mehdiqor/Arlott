@@ -494,17 +494,35 @@ fn install_resumes_after_process_death_before_and_after_git_activation() {
             &append_hook_script(&log, point),
         );
         let args = ["hooks", "install", "--json"];
+        let staged = fixture.root.join("config-staged");
         let script = r#"#!/bin/sh
-if [ "$1" = config ] && [ "$2" = --local ] && [ "$3" = core.hooksPath ]; then
-    if [ "$ARLOTT_FIXTURE_CRASH" = after ]; then
-        "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+if [ "$1" = config ] && [ "$2" = --file ]; then
+    if [ "$ARLOTT_FIXTURE_CRASH" = before ]; then
+        kill -KILL "$PPID"
+        exit 0
     fi
+    "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+    : > "$ARLOTT_FIXTURE_STAGED"
+    exit 0
+fi
+if [ "$ARLOTT_FIXTURE_CRASH" = after ] && [ -f "$ARLOTT_FIXTURE_STAGED" ] && [ "$1" = config ] && [ "$2" = --local ] && [ "$3" = --get-all ]; then
     kill -KILL "$PPID"
     exit 0
 fi
 exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
 "#;
-        hook_crash(&fixture, &args, script, &[("ARLOTT_FIXTURE_CRASH", point)]);
+        hook_crash(
+            &fixture,
+            &args,
+            script,
+            &[
+                ("ARLOTT_FIXTURE_CRASH", point),
+                (
+                    "ARLOTT_FIXTURE_STAGED",
+                    staged.to_str().expect("staged marker path"),
+                ),
+            ],
+        );
 
         let base = fixture.repository.join(".git/arlott");
         assert!(base.join("hook-installing.json").is_file());
@@ -767,11 +785,18 @@ fn hook_uninstall_resumes_after_process_death_before_and_after_git_restoration()
         let bin = fixture.root.join("fixture bin");
         fs::create_dir(&bin).expect("Git proxy directory");
         let proxy = bin.join("git");
+        let staged = fixture.root.join("config-staged");
         fs::write(&proxy, r#"#!/bin/sh
-if [ "$1" = config ] && [ "$2" = --local ] && [ "$3" = --fixed-value ] && [ "$4" = --unset-all ]; then
-    if [ "$ARLOTT_FIXTURE_CRASH" = after ]; then
-        "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+if [ "$1" = config ] && [ "$2" = --file ]; then
+    if [ "$ARLOTT_FIXTURE_CRASH" = before ]; then
+        kill -KILL "$PPID"
+        exit 0
     fi
+    "$ARLOTT_FIXTURE_REAL_GIT" "$@" || exit $?
+    : > "$ARLOTT_FIXTURE_STAGED"
+    exit 0
+fi
+if [ "$ARLOTT_FIXTURE_CRASH" = after ] && [ -f "$ARLOTT_FIXTURE_STAGED" ] && [ "$1" = config ] && [ "$2" = --local ] && [ "$3" = --get-all ]; then
     kill -KILL "$PPID"
     exit 0
 fi
@@ -789,6 +814,7 @@ exec "$ARLOTT_FIXTURE_REAL_GIT" "$@"
             .env("PATH", path)
             .env("ARLOTT_FIXTURE_CRASH", point)
             .env("ARLOTT_FIXTURE_REAL_GIT", contents(&git.stdout).trim())
+            .env("ARLOTT_FIXTURE_STAGED", &staged)
             .args(uninstall)
             .output()
             .expect("run interrupted uninstall");

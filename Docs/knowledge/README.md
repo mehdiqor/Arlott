@@ -25,7 +25,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Workflow execution | [Execute local workflow effects with pinned refs and recoverable conflicts](local-workflow-effects.md) | Verified locally on Windows | R02, R09, T11, T15 |
 | Worktrees | [Guard worktree creation and cleanup with a registry and path checks](worktree-isolation-registry.md) | Verified on macOS, Linux and native Windows | R14, T14, T15 |
 | Hooks | [Preserving hooks owned by other tools](hook-ownership.md) | Legacy finding and design decision | R10, T12, T13, L04 |
-| Hooks | [Own only the hook dispatcher Arlott installed](owned-hook-dispatcher.md) | Verified locally; CLI, manager detection, per-worktree scope, global consent and install, repair and uninstall recovery; T12 partial | R10, T12, T13, L04 |
+| Hooks | [Own only the hook dispatcher Arlott installed](owned-hook-dispatcher.md) | Verified locally; CLI, manager detection, per-worktree scope, global consent and install, atomic configuration replacement, repair and uninstall recovery; T12 partial | R10, T12, T13, L04, D11 |
 | Hooks | [Run hook task graphs with trust, bounded concurrency and forwarding](hook-task-execution.md) | Verified locally on macOS ARM64 | R10, T12, T13, D12 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |

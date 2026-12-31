@@ -202,6 +202,137 @@ fn path_slash(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+#[cfg(unix)]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(unix)]
+fn racing_git_proxy(fixture: &Fixture, scope: &str, external: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("locate Git");
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout)
+        .expect("utf8 Git path")
+        .trim()
+        .to_owned();
+    let bin = fixture.temp.path().join("racing bin");
+    fs::create_dir_all(&bin).expect("Git proxy directory");
+    let proxy = bin.join("git");
+    let marker = fixture.temp.path().join("raced-config");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = config ] && [ \"$2\" = --file ] && [ ! -f {marker} ]; then\n    : > {marker}\n    {real_git} config {scope} core.hooksPath {external} || exit $?\nfi\nexec {real_git} \"$@\"\n",
+        marker = shell_quote(&path_slash(&marker)),
+        real_git = shell_quote(&real_git),
+        external = shell_quote(external),
+    );
+    fs::write(&proxy, script).expect("racing Git proxy");
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o700)).expect("executable proxy");
+    proxy
+}
+
+#[cfg(unix)]
+fn scope_hooks_path(fixture: &Fixture, scope: &str) -> Option<String> {
+    match scope {
+        "--local" => fixture.local_hooks_path(),
+        "--worktree" => fixture.worktree_hooks_path(&fixture.repository),
+        "--global" => fixture.global_hooks_path(),
+        _ => panic!("unknown hook scope {scope}"),
+    }
+}
+
+#[cfg(unix)]
+fn scope_base(fixture: &Fixture, scope: &str) -> PathBuf {
+    match scope {
+        "--local" => fixture.managed_base(),
+        "--worktree" => fixture.managed_base().join("worktree"),
+        "--global" => fixture.global_base(),
+        _ => panic!("unknown hook scope {scope}"),
+    }
+}
+
+#[cfg(unix)]
+fn configure_scope_previous(fixture: &Fixture, scope: &str, previous: bool) -> Option<String> {
+    if scope == "--worktree" {
+        fixture.run(&["config", "extensions.worktreeConfig", "true"]);
+    }
+    if !previous {
+        let hooks = fixture.repository.join(".git/hooks");
+        write_hook(&hooks, "pre-commit", "#!/bin/sh\nexit 0\n");
+        return None;
+    }
+    let prior = fixture.temp.path().join("prior hooks");
+    let log = fixture.temp.path().join("prior.log");
+    write_hook(&prior, "pre-commit", &append_hook_script(&log, "prior"));
+    let value = path_slash(&prior);
+    let flag = match scope {
+        "--local" => "--local",
+        "--worktree" => "--worktree",
+        "--global" => "--global",
+        _ => panic!("unknown hook scope {scope}"),
+    };
+    fixture.run(&["config", flag, "core.hooksPath", &value]);
+    Some(value)
+}
+
+#[cfg(unix)]
+async fn install_for_scope(
+    git: &Git,
+    fixture: &Fixture,
+    scope: &str,
+    cancel: &CancellationToken,
+) -> Result<(), HookError> {
+    let expected = Git::default()
+        .inspect(&fixture.repository, cancel)
+        .await
+        .expect("inspect repository");
+    match scope {
+        "--local" => git.install_hooks(&expected, cancel).await.map(|_| ()),
+        "--worktree" => git
+            .install_worktree_hooks(&expected, &HookInstallOptions::default(), cancel)
+            .await
+            .map(|_| ()),
+        "--global" => git
+            .install_global_hooks(
+                &fixture.repository,
+                GlobalHookConsent::explicit_user_consent(),
+                cancel,
+            )
+            .await
+            .map(|_| ()),
+        _ => panic!("unknown hook scope {scope}"),
+    }
+}
+
+#[cfg(unix)]
+async fn uninstall_for_scope(
+    git: &Git,
+    fixture: &Fixture,
+    scope: &str,
+    cancel: &CancellationToken,
+) -> Result<(), HookError> {
+    let expected = Git::default()
+        .inspect(&fixture.repository, cancel)
+        .await
+        .expect("inspect repository");
+    match scope {
+        "--local" => git.uninstall_hooks(&expected, cancel).await.map(|_| ()),
+        "--worktree" => git
+            .uninstall_worktree_hooks(&expected, cancel)
+            .await
+            .map(|_| ()),
+        "--global" => git
+            .uninstall_global_hooks(&fixture.repository, cancel)
+            .await
+            .map(|_| ()),
+        _ => panic!("unknown hook scope {scope}"),
+    }
+}
+
 fn same_directory(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
@@ -1890,4 +2021,73 @@ async fn worktree_uninstall_preserves_external_configuration_and_dispatcher_edit
     assert_eq!(removal.restored_worktree_hooks_path, None);
     assert!(!state_path.exists());
     assert!(!dispatcher.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn competing_git_write_is_preserved_during_install_in_every_scope() {
+    for scope in ["--local", "--worktree", "--global"] {
+        for previous in [false, true] {
+            let fixture = Fixture::new();
+            fixture.commit_file("base.txt", "base\n", "fixture: base");
+            configure_scope_previous(&fixture, scope, previous);
+            let external = path_slash(&fixture.temp.path().join("external hooks"));
+            let proxy = racing_git_proxy(&fixture, scope, &external);
+            let git = Git::new(proxy, Duration::from_secs(15));
+            let cancel = CancellationToken::new();
+            match install_for_scope(&git, &fixture, scope, &cancel).await {
+                Err(HookError::OwnershipConflict(_)) => {}
+                Ok(()) => panic!("{scope} previous={previous} install unexpectedly succeeded"),
+                Err(error) => {
+                    panic!("{scope} previous={previous} unexpected install error: {error:?}")
+                }
+            }
+            assert_eq!(
+                scope_hooks_path(&fixture, scope).as_deref(),
+                Some(external.as_str()),
+                "{scope} previous={previous} must preserve the competing write"
+            );
+            let base = scope_base(&fixture, scope);
+            assert!(base.join("hook-installing.json").is_file());
+            assert!(!base.join("hook-installation.json").exists());
+            assert!(base.join("hooks").join("pre-commit").is_file());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn competing_git_write_is_preserved_during_removal_in_every_scope() {
+    for scope in ["--local", "--worktree", "--global"] {
+        for previous in [false, true] {
+            let fixture = Fixture::new();
+            fixture.commit_file("base.txt", "base\n", "fixture: base");
+            configure_scope_previous(&fixture, scope, previous);
+            let cancel = CancellationToken::new();
+            install_for_scope(&Git::default(), &fixture, scope, &cancel)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("{scope} previous={previous} initial install failed: {error:?}")
+                });
+            let external = path_slash(&fixture.temp.path().join("external hooks"));
+            let proxy = racing_git_proxy(&fixture, scope, &external);
+            let git = Git::new(proxy, Duration::from_secs(15));
+            match uninstall_for_scope(&git, &fixture, scope, &cancel).await {
+                Err(HookError::OwnershipConflict(_)) => {}
+                Ok(()) => panic!("{scope} previous={previous} removal unexpectedly succeeded"),
+                Err(error) => {
+                    panic!("{scope} previous={previous} unexpected removal error: {error:?}")
+                }
+            }
+            assert_eq!(
+                scope_hooks_path(&fixture, scope).as_deref(),
+                Some(external.as_str()),
+                "{scope} previous={previous} must preserve the competing write"
+            );
+            let base = scope_base(&fixture, scope);
+            assert!(base.join("hook-removal.json").is_file());
+            assert!(!base.join("hook-installation.json").exists());
+            assert!(base.join("hooks").join("pre-commit").is_file());
+        }
+    }
 }
