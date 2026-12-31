@@ -1,4 +1,4 @@
-use crate::graph::GraphSlot;
+use crate::graph::{GraphMemory, GraphSlot};
 use arlott_application::git::{Head, ReadError, RepositoryLocation, RepositorySnapshot};
 use arlott_application::inspection::{self, InspectionError};
 use arlott_git::{CancellationToken, Git};
@@ -22,6 +22,7 @@ pub(crate) enum BridgeError {
     StaleGraph,
     InvalidGraphQuery,
     GraphLimit,
+    GraphMemory,
     GraphTimeout,
     PlanChanged,
     Conflict,
@@ -126,9 +127,18 @@ impl RepositoryView {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Repositories {
     state: Mutex<State>,
+    graph_memory: Arc<GraphMemory>,
+}
+
+impl Default for Repositories {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State::default()),
+            graph_memory: GraphMemory::shared(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -257,7 +267,7 @@ impl Repositories {
             handle: handle.clone(),
             location: snapshot.location.clone(),
             cancellation: CancellationToken::new(),
-            graph: Arc::default(),
+            graph: Arc::new(Mutex::new(GraphSlot::new(Arc::clone(&self.graph_memory)))),
             history: Arc::default(),
         };
         if let Some(previous) = window.binding.replace(binding) {

@@ -1,6 +1,6 @@
 # Interactive Git graph
 
-**Decision.** Rust computes topology and layout. The Tauri desktop draws visible lanes and edges using Canvas/WebGL. The rendering order, budgets and recovery rules below are proposals.
+**Decision.** Rust computes topology and layout. The Tauri desktop draws visible lanes and edges using Canvas/WebGL. Backend snapshot memory limits are enforced; the rendering targets and recovery rules below remain proposals until qualified.
 
 ```text
 Pinned Git refs → normalized commits → Rust lane planner → paged geometry
@@ -41,5 +41,7 @@ Compare two revisions, filter by path, author, date, tag or branch and jump to a
 ## Performance experiment and acceptance
 
 Use deterministic 1k, 100k and 1M-commit histories. Include disconnected roots, timestamp skew, dense crossings, duplicate labels, criss-cross and eight-parent merges, force updates and linked worktrees. Compare parent sets to Git CLI, assert child-before-parent order and compare coordinates across page sizes 1, 50 and 500. Interrupt requests and disable GPU acceleration during a jump.
+
+The Rust snapshot builder enforces a deterministic 128 MiB estimated peak budget per snapshot, and the desktop reserves retained snapshots plus in-flight builds against a 384 MiB process-wide ledger. Over-budget requests reject with an explicit `graphMemory` error instead of returning a truncated history; these are allocation estimates, not RSS measurements. See [the snapshot memory budget](knowledge/pinned-graph-history.md#snapshot-memory-budget).
 
 Proposed targets for a local 100k fixture on declared reference hardware are a first usable 100-row window within 1 second warm, p95 scroll frame time under 20 ms over 30 seconds and a bounded 64 MiB frontend page cache. Report cold and warm runs, total process memory, backend index size, IPC bytes, layout time and frame timing separately across Windows, macOS and Linux. These are engineering targets pending measurement. Never truncate history silently to meet them.

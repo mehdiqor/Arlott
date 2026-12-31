@@ -149,3 +149,31 @@ test("a slow page from an obsolete snapshot cannot replace search results", asyn
   await expect.poll(() => page.evaluate(() => (window as typeof window & { graphWindowFinished: boolean }).graphWindowFinished)).toBe(true);
   await page.waitForFunction(() => document.querySelectorAll('[role="option"][aria-setsize="1"]').length === 1);
 });
+
+test("surfaces the graph memory budget explicitly and keeps the selected commit for retry", async ({ page }) => {
+  await openFixture(page);
+  const list = page.getByRole("listbox", { name: "Commits" });
+  await list.getByRole("option", { name: /^Commit 0/ }).click();
+  await expect(list.getByRole("option", { selected: true })).toContainText("Commit 0");
+  await page.evaluate(() => {
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: never) => Promise<unknown>; __realInvoke?: (command: string, args: never) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    internals.__realInvoke = internals.invoke;
+    internals.invoke = async (command, args) => {
+      if (command === "graph_open") throw { code: "graphMemory" };
+      return internals.__realInvoke!(command, args);
+    };
+  });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("alert")).toContainText("graph memory budget");
+  await expect(list.getByRole("option")).toHaveCount(0);
+  await page.evaluate(() => {
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: never) => Promise<unknown>; __realInvoke?: (command: string, args: never) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    internals.invoke = internals.__realInvoke!;
+  });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(list.getByRole("option", { selected: true })).toContainText("Commit 0");
+});

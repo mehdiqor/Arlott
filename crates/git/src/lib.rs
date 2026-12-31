@@ -57,6 +57,8 @@ pub enum GitError {
     Changed,
     #[error("the required history is incomplete: {0}")]
     IncompleteHistory(&'static str),
+    #[error("the graph history exceeded the backend memory budget")]
+    GraphMemoryLimit,
     #[error("a branch mutation requires an existing commit")]
     Unborn,
 }

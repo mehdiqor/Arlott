@@ -387,6 +387,38 @@ async fn reftable_batch_preserves_a_missing_parent() {
     assert_eq!(page.rows[0].parents[0].kind, EdgeKind::Missing);
 }
 
+#[tokio::test]
+async fn graph_history_rejects_a_walk_over_the_snapshot_memory_budget() {
+    use arlott_application::graph::history_memory_bytes;
+
+    for options in [&[][..], &["--ref-format=reftable"][..]] {
+        let fixture = Fixture::new(options);
+        fixture.commit();
+        for index in 0..19 {
+            fixture.run(&["commit", "--allow-empty", "-m", &format!("commit {index}")]);
+        }
+        let git = Git::default();
+        let cancel = CancellationToken::new();
+        let (pins, commits) = git
+            .graph_history_within(&fixture.repository, &cancel, usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(commits.len(), 20);
+        let limit = history_memory_bytes(&pins, &commits[..8]);
+        assert!(matches!(
+            git.graph_history_within(&fixture.repository, &cancel, limit)
+                .await,
+            Err(GitError::GraphMemoryLimit)
+        ));
+        let sufficient = history_memory_bytes(&pins, &commits).saturating_mul(3);
+        let (_, accepted) = git
+            .graph_history_within(&fixture.repository, &cancel, sufficient)
+            .await
+            .unwrap();
+        assert_eq!(accepted.len(), 20);
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cancellation_interrupts_a_running_reftable_batch() {
@@ -530,6 +562,11 @@ async fn graph_queries_use_pinned_objects_and_literal_paths() {
             .unwrap()
             .is_empty()
     );
+    assert!(matches!(
+        git.graph_path_matches_within(&pins, "selected.txt", None, &cancel, 1)
+            .await,
+        Err(GitError::GraphMemoryLimit)
+    ));
     assert_eq!(
         git.graph_changed_paths(&pins, Some(&root_id), &tip_id, &cancel)
             .await

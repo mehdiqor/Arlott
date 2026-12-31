@@ -17,9 +17,9 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Releases | [Select a baseline from reachable tags by precedence](reachable-release-baselines.md) | Verified | R07, T25, T26, T28 |
 | Monorepo | [Compute dependent bumps from pinned version files](pinned-monorepo-dependencies.md) | Verified | R08, T26, T27 |
 | Desktop | [Bind repository handles to their native window](window-scoped-desktop-sessions.md) | Verified | R18, T33 |
-| Git graph | [Build graph pages from pinned Git history](pinned-graph-history.md) | Verified on Windows | R13, R19, T34 |
+| Git graph | [Build graph pages from pinned Git history](pinned-graph-history.md) | Verified on Windows and macOS; snapshot memory limits on macOS | R13, R19, T34, D03 |
 | Desktop | [Bind desktop approvals to checkout state](desktop-workflow-approvals.md) | Verified on macOS, Windows and Linux | R18, T36 |
-| Desktop graph | [Keep commit selection independent of the graph renderer](window-scoped-graph-viewport.md) | Verified on Windows | R19, T35 |
+| Desktop graph | [Keep commit selection independent of the graph renderer](window-scoped-graph-viewport.md) | Verified on Windows and macOS; memory ledger on macOS | R19, T35, D03 |
 | Storage | [Make operation revisions atomic in SQLite](sqlite-journal-migrations.md) | Verified locally on Windows | R16, T10, T11, T23 |
 | Execution | [Bind consent and reconcile local effects after interruption](execution-approval-reconciliation.md) | Verified locally on Windows; T11 partial | R09, T11, T15 |
 | Workflow execution | [Execute local workflow effects with pinned refs and recoverable conflicts](local-workflow-effects.md) | Verified locally on Windows | R02, R09, T11, T15 |

@@ -1,7 +1,7 @@
 use crate::{CancellationToken, Git, GitError, ProcessError, history::reject_grafts, process};
 use arlott_application::{
     git::{Head, ObjectId},
-    graph::PinnedHistory,
+    graph::{PinnedHistory, SNAPSHOT_MEMORY_BUDGET, object_set_memory_bytes},
 };
 use std::{collections::HashSet, ffi::OsStr, fmt::Write as _};
 
@@ -12,6 +12,18 @@ impl Git {
         path: &str,
         tip: Option<&ObjectId>,
         cancel: &CancellationToken,
+    ) -> Result<HashSet<ObjectId>, GitError> {
+        self.graph_path_matches_within(pins, path, tip, cancel, SNAPSHOT_MEMORY_BUDGET)
+            .await
+    }
+
+    pub async fn graph_path_matches_within(
+        &self,
+        pins: &PinnedHistory,
+        path: &str,
+        tip: Option<&ObjectId>,
+        cancel: &CancellationToken,
+        memory_limit: usize,
     ) -> Result<HashSet<ObjectId>, GitError> {
         let mut revisions = String::new();
         if let Some(tip) = tip {
@@ -28,6 +40,12 @@ impl Git {
         if revisions.is_empty() {
             return Ok(HashSet::new());
         }
+        let available = memory_limit
+            .checked_sub(revisions.len())
+            .ok_or(GitError::GraphMemoryLimit)?;
+        if available < object_set_memory_bytes(1, 40) {
+            return Err(GitError::GraphMemoryLimit);
+        }
         reject_grafts(&pins.location)?;
         let args = [
             "--literal-pathspecs",
@@ -40,22 +58,33 @@ impl Git {
             path,
         ]
         .map(OsStr::new);
-        let bytes = process::run(
+        let bytes = process::run_with_stdout_limit(
             &self.executable,
             pins.location.command_directory(),
             &args,
             Some(revisions.as_bytes()),
             self.timeout,
             cancel,
+            available / 3,
         )
         .await?
         .checked()?;
         self.check_graph_boundary(pins)?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| GitError::InvalidOutput("graph path matches"))?;
-        text.lines()
-            .map(|line| ObjectId::from_hex(line).ok_or(GitError::InvalidOutput("graph path match")))
-            .collect()
+        let mut paths = HashSet::new();
+        for line in text.lines() {
+            let id = ObjectId::from_hex(line).ok_or(GitError::InvalidOutput("graph path match"))?;
+            if !paths.contains(&id) {
+                let next =
+                    object_set_memory_bytes(paths.len().saturating_add(1), id.as_str().len());
+                if next.saturating_add(bytes.capacity()) > available {
+                    return Err(GitError::GraphMemoryLimit);
+                }
+                paths.insert(id);
+            }
+        }
+        Ok(paths)
     }
 
     pub async fn graph_message(

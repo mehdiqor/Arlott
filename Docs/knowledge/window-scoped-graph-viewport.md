@@ -1,8 +1,8 @@
 # Keep commit selection independent of the graph renderer
 
-**Status** · Verified with Windows native tests and Microsoft Edge browser journeys
+**Status** · Verified with Windows native tests and Microsoft Edge browser journeys; memory-budget checks verified on macOS ARM64
 
-**Reviewed** · 2026-12-22
+**Reviewed** · 2026-12-31
 
 **Area and references** · Desktop graph, R19, T35, [graph design](../GIT-GRAPH.md)
 
@@ -12,7 +12,7 @@ A graph page can arrive after the user scrolls, switches filters or replaces a r
 
 ## Evidence
 
-The [browser fixtures](../../apps/desktop/tests/history.spec.ts) exercise scrolling across page boundaries, keyboard navigation, revision comparison and real context loss and restoration through the browser extension. They also check late responses, HTML-like commit subjects and reselection after a refresh. The [native commands and tests](../../apps/desktop/src-tauri/src/graph.rs) validate the bound repository handle, snapshot and request generation. The [Git fixture](../../crates/git/tests/repository.rs) checks literal paths, exact messages and comparison after moving HEAD.
+The [browser fixtures](../../apps/desktop/tests/history.spec.ts) exercise scrolling across page boundaries, keyboard navigation, revision comparison and real context loss and restoration through the browser extension. They also check late responses, HTML-like commit subjects, reselection after a refresh and explicit `graphMemory` presentation that retains the selected commit for retry. The [native commands and tests](../../apps/desktop/src-tauri/src/graph.rs) validate the bound repository handle, snapshot and request generation, and process-wide graph memory reservations for retained snapshots, refresh credit, in-flight builds, stale publishes and failed reservations. The [Git fixture](../../crates/git/tests/repository.rs) checks literal paths, exact messages and comparison after moving HEAD.
 
 ## Decision and rationale
 
@@ -22,6 +22,8 @@ Use independent canvas elements for Canvas 2D and WebGL because each canvas acqu
 
 Rust limits each page to 80 rows and rejects projections estimated above 2 MiB. The frontend keeps the initial page and up to seven additional pages under a 16 MiB estimate for decoded page objects. It requests only nearby pages and caps requests in flight. The scrollbar compresses tall histories to stay within the WebView's element-height limit.
 
+The desktop process owns one graph memory ledger covering retained window snapshots and in-flight build reservations. A reservation is taken before `GraphSlot::begin` mutates request state, so an over-budget request returns `GraphMemory` without cancelling the currently displayed snapshot. A sole owned old snapshot contributes its retained bytes as credit for a refresh; an index still referenced by an active page read is not credited. Reservations and retained handles release through `Drop` on rejection, cancellation, close, supersede and failed publish. Per-snapshot estimation and Git read-time enforcement are described in [the snapshot memory budget](pinned-graph-history.md#snapshot-memory-budget).
+
 ## Consequences and verification
 
 From `apps/desktop`, run `npm ci`, `npm run build` and `npm test`. Install Playwright Chromium with `npx playwright install chromium`, or set `ARLOTT_BROWSER_CHANNEL=msedge` to use installed Microsoft Edge. Run `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features custom-protocol --locked` for native command and window-state tests, and `cargo test -p arlott-git --locked graph_queries_use_pinned_objects_and_literal_paths` for the real Git query fixture.
@@ -30,6 +32,8 @@ On Windows, the frontend build, three browser journeys, four native Rust tests, 
 
 On macOS ARM64, the frontend build and four native Rust tests passed after reconciling the two graph branches. All three browser journeys passed in an isolated checkout of the frontend files using cached Playwright 1.61.1 and Chromium. The pinned Playwright 1.66.1 packages were unavailable in the local cache.
 
+The D03 memory run on macOS ARM64 passed the desktop Rust suite (18 tests, including four graph memory lifecycle tests), the frontend build and all 8 Playwright journeys, including the explicit graph memory budget journey. Synthetic 100k and 1M acceptance and rejection are recorded in [the snapshot memory budget](pinned-graph-history.md#snapshot-memory-budget).
+
 ## Revisit when
 
-T36 adds working-tree editing and the wider Git history workflows. T37 and T30 qualify dense graph performance and the native WebView matrix. [D03](../ROADMAP.md#discoveries-and-scope-changes) tracks backend memory across viewport snapshots.
+T36 adds working-tree editing and the wider Git history workflows. T37 and T30 qualify dense graph performance, native WebView behavior and cross-platform memory measurements. [D03](../ROADMAP.md#discoveries-and-scope-changes) is closed; revisit the ledger constants with measured resident memory across platforms.

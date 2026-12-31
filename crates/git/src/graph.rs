@@ -1,7 +1,10 @@
 use crate::{CancellationToken, Git, GitError, ProcessError, process, snapshot};
 use arlott_application::{
     git::{Head, ObjectId, RepositoryLocation},
-    graph::{Commit, PinnedHistory, RefTip},
+    graph::{
+        Commit, PinnedHistory, RefTip, SNAPSHOT_MEMORY_BUDGET, commit_memory_bytes,
+        history_memory_bytes, object_set_memory_bytes,
+    },
 };
 use std::{
     collections::HashSet,
@@ -22,6 +25,16 @@ impl Git {
         cwd: &Path,
         cancel: &CancellationToken,
     ) -> Result<(PinnedHistory, Vec<Commit>), GitError> {
+        self.graph_history_within(cwd, cancel, SNAPSHOT_MEMORY_BUDGET)
+            .await
+    }
+
+    pub async fn graph_history_within(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        memory_limit: usize,
+    ) -> Result<(PinnedHistory, Vec<Commit>), GitError> {
         let location = self.discover(cwd, cancel).await?;
         let pins = self.graph_pins(&location, cancel).await?;
         let storage = self
@@ -31,7 +44,10 @@ impl Git {
                 cancel,
             )
             .await?;
-        let walk = Walk::new(&pins);
+        let walk = Walk::new(&pins, memory_limit);
+        if walk.memory_bytes > memory_limit {
+            return Err(GitError::GraphMemoryLimit);
+        }
         let commits = match storage.as_slice() {
             b"files\n" | b"--show-ref-format\n" => {
                 let directory = location.git_dir.clone();
@@ -249,10 +265,12 @@ struct Walk {
     shallow: HashSet<ObjectId>,
     commits: Vec<Commit>,
     parent_links: usize,
+    memory_bytes: usize,
+    memory_limit: usize,
 }
 
 impl Walk {
-    fn new(pins: &PinnedHistory) -> Self {
+    fn new(pins: &PinnedHistory, memory_limit: usize) -> Self {
         let mut tips: HashSet<_> = pins
             .refs
             .iter()
@@ -263,13 +281,37 @@ impl Walk {
         }
         let mut pending: Vec<_> = tips.iter().cloned().collect();
         pending.sort_unstable();
+        let shallow: HashSet<ObjectId> = pins.shallow.iter().cloned().collect();
+        let id_bytes = pins
+            .refs
+            .iter()
+            .find_map(|tip| tip.commit.as_ref().map(|id| id.as_str().len()))
+            .or_else(|| match &pins.head {
+                Head::Branch { commit, .. } | Head::Detached { commit } => {
+                    Some(commit.as_str().len())
+                }
+                Head::Unborn { .. } => None,
+            })
+            .or_else(|| pins.shallow.first().map(|id| id.as_str().len()))
+            .unwrap_or(40);
+        let pending_cost = pending.len().saturating_mul(
+            size_of::<ObjectId>()
+                .saturating_add(id_bytes)
+                .saturating_add(16),
+        );
+        let memory_bytes = history_memory_bytes(pins, &[])
+            .saturating_add(object_set_memory_bytes(tips.len(), id_bytes).saturating_mul(2))
+            .saturating_add(object_set_memory_bytes(shallow.len(), id_bytes))
+            .saturating_add(pending_cost);
         Self {
             pending,
             visited: tips.clone(),
             tips,
-            shallow: pins.shallow.iter().cloned().collect(),
+            shallow,
             commits: Vec::new(),
             parent_links: 0,
+            memory_bytes,
+            memory_limit,
         }
     }
 
@@ -284,6 +326,31 @@ impl Walk {
         if self.parent_links > MAX_PARENT_LINKS {
             return Err(ProcessError::OutputLimit.into());
         }
+        let id_bytes = id.as_str().len();
+        let new_parents = if self.shallow.contains(&id) {
+            0
+        } else {
+            commit
+                .parents
+                .iter()
+                .filter(|parent| !self.visited.contains(*parent))
+                .count()
+        };
+        let parent_cost = object_set_memory_bytes(new_parents, id_bytes).saturating_add(
+            new_parents.saturating_mul(
+                size_of::<ObjectId>()
+                    .saturating_add(id_bytes)
+                    .saturating_add(16),
+            ),
+        );
+        let next_memory = self
+            .memory_bytes
+            .saturating_add(commit_memory_bytes(&commit))
+            .saturating_add(parent_cost);
+        if next_memory > self.memory_limit {
+            return Err(GitError::GraphMemoryLimit);
+        }
+        self.memory_bytes = next_memory;
         if !self.shallow.contains(&id) {
             for parent in &commit.parents {
                 if self.visited.insert(parent.clone()) {

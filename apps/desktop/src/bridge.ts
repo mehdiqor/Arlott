@@ -48,6 +48,7 @@ const messages = {
   staleGraph: "This graph snapshot expired. Refresh the repository.",
   invalidGraphQuery: "Check the filter, revision or date range and try again.",
   graphLimit: "This graph request exceeds the local limit. Use a narrower filter.",
+  graphMemory: "This history exceeds the graph memory budget. Close another graph window or use a repository with less history.",
   graphTimeout: "Git history took too long to read. Refresh to retry.",
   planChanged: "The repository changed after the preview. Preview the action again.",
   conflict: "Another Git operation is in progress. Resolve or abort it first.",

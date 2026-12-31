@@ -69,26 +69,6 @@ impl Drop for RunningChild {
     }
 }
 
-pub(crate) async fn run(
-    executable: &OsStr,
-    directory: &Path,
-    args: &[&OsStr],
-    input: Option<&[u8]>,
-    timeout: Duration,
-    cancellation: &CancellationToken,
-) -> Result<Output, ProcessError> {
-    run_env(
-        executable,
-        directory,
-        args,
-        &[],
-        input,
-        timeout,
-        cancellation,
-    )
-    .await
-}
-
 pub(crate) async fn run_env(
     executable: &OsStr,
     directory: &Path,
@@ -97,6 +77,52 @@ pub(crate) async fn run_env(
     input: Option<&[u8]>,
     timeout: Duration,
     cancellation: &CancellationToken,
+) -> Result<Output, ProcessError> {
+    run_env_bounded(
+        executable,
+        directory,
+        args,
+        env,
+        input,
+        timeout,
+        cancellation,
+        STREAM_LIMIT,
+    )
+    .await
+}
+
+pub(crate) async fn run_with_stdout_limit(
+    executable: &OsStr,
+    directory: &Path,
+    args: &[&OsStr],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+    stdout_limit: usize,
+) -> Result<Output, ProcessError> {
+    run_env_bounded(
+        executable,
+        directory,
+        args,
+        &[],
+        input,
+        timeout,
+        cancellation,
+        stdout_limit,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_env_bounded(
+    executable: &OsStr,
+    directory: &Path,
+    args: &[&OsStr],
+    env: &[(&OsStr, &OsStr)],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+    stdout_limit: usize,
 ) -> Result<Output, ProcessError> {
     let (status, stdout, stderr) = run_with_env(
         executable,
@@ -107,7 +133,7 @@ pub(crate) async fn run_env(
         timeout,
         cancellation,
         async |stdin, stdout| {
-            let (stdout, ()) = tokio::try_join!(drain(stdout), async {
+            let (stdout, ()) = tokio::try_join!(drain_limit(stdout, stdout_limit), async {
                 if let Some(input) = input {
                     let mut stdin = stdin.ok_or_else(|| io::Error::other("missing stdin pipe"))?;
                     stdin.write_all(input).await?;
@@ -248,13 +274,20 @@ where
     result
 }
 
-async fn drain(mut pipe: impl AsyncRead + Unpin) -> Result<Vec<u8>, ProcessError> {
+async fn drain(pipe: impl AsyncRead + Unpin) -> Result<Vec<u8>, ProcessError> {
+    drain_limit(pipe, STREAM_LIMIT).await
+}
+
+async fn drain_limit(
+    mut pipe: impl AsyncRead + Unpin,
+    limit: usize,
+) -> Result<Vec<u8>, ProcessError> {
     let mut bytes = Vec::new();
     (&mut pipe)
-        .take((STREAM_LIMIT + 1) as u64)
+        .take((limit as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .await?;
-    if bytes.len() > STREAM_LIMIT {
+    if bytes.len() > limit {
         return Err(ProcessError::OutputLimit);
     }
     Ok(bytes)
@@ -270,10 +303,11 @@ mod tests {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Output, ProcessError> {
-        run(
+        run_env(
             OsStr::new("/bin/sh"),
             cwd,
             &[OsStr::new("-c"), OsStr::new(script)],
+            &[],
             None,
             timeout,
             cancel,

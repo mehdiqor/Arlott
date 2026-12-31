@@ -4,12 +4,169 @@ use crate::git::{Head, ObjectId, RepositoryLocation};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet},
+    mem::size_of,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_SEGMENTS: usize = 8_000_000;
 pub const MAX_PAGE_ROWS: usize = 500;
+/// Estimated peak backend memory allowed for one graph snapshot.
+pub const SNAPSHOT_MEMORY_BUDGET: usize = 128 * 1024 * 1024;
+const HEAP_OVERHEAD: usize = 16;
+const HASH_ENTRY_OVERHEAD: usize = 24;
+const TOPOLOGY_BYTES_PER_COMMIT: usize = 80;
 static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+
+fn allocation_bytes(length: usize) -> usize {
+    if length == 0 {
+        0
+    } else {
+        length.saturating_add(HEAP_OVERHEAD)
+    }
+}
+
+fn commit_owned_bytes(commit: &Commit) -> usize {
+    allocation_bytes(commit.id.as_str().len())
+        .saturating_add(allocation_bytes(commit.subject.len()))
+        .saturating_add(allocation_bytes(commit.author.len()))
+        .saturating_add(allocation_bytes(
+            commit.parents.len().saturating_mul(size_of::<ObjectId>()),
+        ))
+        .saturating_add(commit.parents.iter().fold(0usize, |bytes, parent| {
+            bytes.saturating_add(allocation_bytes(parent.as_str().len()))
+        }))
+}
+
+/// Conservative estimate of one decoded commit including its inline fields.
+pub fn commit_memory_bytes(commit: &Commit) -> usize {
+    size_of::<Commit>().saturating_add(commit_owned_bytes(commit))
+}
+
+fn pins_memory_bytes(pins: &PinnedHistory) -> usize {
+    let mut bytes = size_of::<PinnedHistory>()
+        .saturating_add(allocation_bytes(pins.location.git_dir.as_os_str().len()))
+        .saturating_add(allocation_bytes(pins.location.common_dir.as_os_str().len()))
+        .saturating_add(
+            pins.location
+                .worktree
+                .as_ref()
+                .map_or(0, |path| allocation_bytes(path.as_os_str().len())),
+        );
+    bytes = match &pins.head {
+        Head::Branch { name, commit } => bytes
+            .saturating_add(allocation_bytes(name.len()))
+            .saturating_add(allocation_bytes(commit.as_str().len())),
+        Head::Detached { commit } => bytes.saturating_add(allocation_bytes(commit.as_str().len())),
+        Head::Unborn { name } => bytes.saturating_add(allocation_bytes(name.len())),
+    };
+    bytes = bytes.saturating_add(allocation_bytes(
+        pins.refs.len().saturating_mul(size_of::<RefTip>()),
+    ));
+    for tip in &pins.refs {
+        bytes = bytes
+            .saturating_add(allocation_bytes(tip.name.len()))
+            .saturating_add(allocation_bytes(tip.object.as_str().len()))
+            .saturating_add(
+                tip.commit
+                    .as_ref()
+                    .map_or(0, |commit| allocation_bytes(commit.as_str().len())),
+            );
+    }
+    bytes = bytes.saturating_add(allocation_bytes(
+        pins.shallow.len().saturating_mul(size_of::<ObjectId>()),
+    ));
+    pins.shallow.iter().fold(bytes, |bytes, id| {
+        bytes.saturating_add(allocation_bytes(id.as_str().len()))
+    })
+}
+
+/// Estimate of pinned metadata plus decoded commits held by a history walk.
+pub fn history_memory_bytes(pins: &PinnedHistory, commits: &[Commit]) -> usize {
+    commits
+        .iter()
+        .fold(pins_memory_bytes(pins), |bytes, commit| {
+            bytes.saturating_add(commit_memory_bytes(commit))
+        })
+}
+
+/// Estimate of a HashSet of cloned object IDs with an explicit hex length.
+pub fn object_set_memory_bytes(count: usize, id_bytes: usize) -> usize {
+    count.saturating_mul(
+        size_of::<ObjectId>()
+            .saturating_add(id_bytes)
+            .saturating_add(HEAP_OVERHEAD)
+            .saturating_add(HASH_ENTRY_OVERHEAD),
+    )
+}
+
+/// Upper bound for filter selection temporaries and the selected commit set.
+pub fn filter_memory_bytes(commit_count: usize, id_bytes: usize) -> usize {
+    object_set_memory_bytes(commit_count, id_bytes)
+        .saturating_mul(2)
+        .saturating_add(
+            commit_count.saturating_mul(size_of::<(&ObjectId, usize)>().saturating_add(16)),
+        )
+}
+
+fn labels_memory_bytes(pins: &PinnedHistory, id_bytes: usize) -> usize {
+    let names = pins.refs.iter().fold(0usize, |bytes, tip| {
+        bytes.saturating_add(allocation_bytes(tip.name.len()).saturating_add(size_of::<Vec<u8>>()))
+    });
+    object_set_memory_bytes(pins.refs.len(), id_bytes).saturating_add(names)
+}
+
+fn positions_memory_bytes(count: usize, id_bytes: usize) -> usize {
+    object_set_memory_bytes(count, id_bytes)
+        .saturating_add(count.saturating_mul(size_of::<Option<usize>>()))
+}
+
+/// Conservative peak estimate for building one index from the given history.
+pub fn index_peak_memory_bytes(
+    pins: &PinnedHistory,
+    commits: &[Commit],
+    visible: Option<&HashSet<ObjectId>>,
+    external_bytes: usize,
+) -> usize {
+    let count = commits.len();
+    let id_bytes = commits
+        .first()
+        .map_or(40, |commit| commit.id.as_str().len());
+    let parent_links = commits.iter().fold(0usize, |links, commit| {
+        links.saturating_add(commit.parents.len())
+    });
+    let visible_bytes = visible.map_or(0, |ids| object_set_memory_bytes(ids.len(), id_bytes));
+    history_memory_bytes(pins, commits)
+        .saturating_add(object_set_memory_bytes(pins.shallow.len(), id_bytes))
+        .saturating_add(labels_memory_bytes(pins, id_bytes))
+        .saturating_add(positions_memory_bytes(count, id_bytes))
+        .saturating_add(count.saturating_mul(TOPOLOGY_BYTES_PER_COMMIT))
+        .saturating_add(count.saturating_mul(size_of::<Row>()))
+        .saturating_add(parent_links.saturating_mul(size_of::<ParentEdge>()))
+        .saturating_add(count.saturating_mul(HEAP_OVERHEAD))
+        .saturating_add(visible_bytes)
+        .saturating_add(external_bytes)
+}
+
+fn rows_memory_bytes(rows: &[Row]) -> usize {
+    let mut bytes = allocation_bytes(rows.len().saturating_mul(size_of::<Row>()));
+    for row in rows {
+        bytes = bytes
+            .saturating_add(commit_owned_bytes(&row.commit))
+            .saturating_add(allocation_bytes(
+                row.labels.len().saturating_mul(size_of::<Vec<u8>>()),
+            ))
+            .saturating_add(row.labels.iter().fold(0usize, |bytes, label| {
+                bytes.saturating_add(allocation_bytes(label.len()))
+            }))
+            .saturating_add(allocation_bytes(
+                row.parents.len().saturating_mul(size_of::<ParentEdge>()),
+            ))
+            .saturating_add(allocation_bytes(
+                row.through.len().saturating_mul(size_of::<Continuation>()),
+            ));
+    }
+    bytes
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefTip {
@@ -98,6 +255,7 @@ pub struct Page<'a> {
 pub enum LayoutError {
     InvalidTopology,
     GeometryLimit,
+    MemoryLimit,
     Cancelled,
 }
 
@@ -120,16 +278,35 @@ pub struct GraphIndex {
     rows: Vec<Row>,
     positions: HashMap<ObjectId, Option<usize>>,
     partial: bool,
+    bytes: usize,
 }
 
 impl GraphIndex {
-    /// Build a fresh snapshot. The optional selection contains the IDs visible to the caller.
+    /// Build a fresh snapshot within the default snapshot memory budget.
+    /// The optional selection contains the IDs visible to the caller.
     pub fn build(
         pins: PinnedHistory,
         commits: Vec<Commit>,
         visible: Option<&HashSet<ObjectId>>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self, LayoutError> {
+        Self::build_within(pins, commits, visible, cancelled, SNAPSHOT_MEMORY_BUDGET, 0)
+    }
+
+    /// Build a fresh snapshot while enforcing an explicit peak memory budget.
+    /// `external_bytes` accounts for caller-owned filter sets kept across the build.
+    pub fn build_within(
+        pins: PinnedHistory,
+        commits: Vec<Commit>,
+        visible: Option<&HashSet<ObjectId>>,
+        cancelled: impl Fn() -> bool,
+        memory_limit: usize,
+        external_bytes: usize,
+    ) -> Result<Self, LayoutError> {
+        let peak_bytes = index_peak_memory_bytes(&pins, &commits, visible, external_bytes);
+        if peak_bytes > memory_limit {
+            return Err(LayoutError::MemoryLimit);
+        }
         let shallow: HashSet<_> = pins.shallow.iter().cloned().collect();
         let order = topological_order(&commits, &shallow, &cancelled)?;
         let mut labels: HashMap<ObjectId, Vec<Vec<u8>>> = HashMap::new();
@@ -171,6 +348,7 @@ impl GraphIndex {
         let mut planner = LanePlanner::default();
         let mut rows = Vec::with_capacity(selected.len());
         let mut segments = 0;
+        let mut through_bytes = 0usize;
         for (row, commit) in selected.into_iter().enumerate() {
             if cancelled() {
                 return Err(LayoutError::Cancelled);
@@ -180,6 +358,20 @@ impl GraphIndex {
             if segments > MAX_SEGMENTS {
                 return Err(LayoutError::GeometryLimit);
             }
+            let through_cost = allocation_bytes(
+                planner
+                    .active
+                    .len()
+                    .saturating_mul(size_of::<Continuation>()),
+            );
+            if peak_bytes
+                .saturating_add(through_bytes)
+                .saturating_add(through_cost)
+                > memory_limit
+            {
+                return Err(LayoutError::MemoryLimit);
+            }
+            through_bytes = through_bytes.saturating_add(through_cost);
             let through = planner.active.values().copied().collect();
             let mut parents = Vec::with_capacity(commit.parents.len());
 
@@ -207,13 +399,26 @@ impl GraphIndex {
                 through,
             });
         }
+        let id_bytes = rows.first().map_or(40, |row| row.commit.id.as_str().len());
+        let bytes = pins_memory_bytes(&pins)
+            .saturating_add(rows_memory_bytes(&rows))
+            .saturating_add(positions_memory_bytes(positions.len(), id_bytes));
+        if bytes > memory_limit {
+            return Err(LayoutError::MemoryLimit);
+        }
         Ok(Self {
             snapshot: NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed),
             pins,
             rows,
             positions,
             partial,
+            bytes,
         })
+    }
+
+    /// Estimated memory retained by this index.
+    pub fn estimated_bytes(&self) -> usize {
+        self.bytes
     }
 
     pub fn snapshot_id(&self) -> u64 {
