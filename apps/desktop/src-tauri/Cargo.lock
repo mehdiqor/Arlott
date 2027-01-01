@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "arlott-application"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arlott-domain",
  "secrecy",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "arlott-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arlott-application",
  "arlott-domain",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "arlott-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "regex",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "arlott-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arlott-application",
  "command-group",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "arlott-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arlott-application",
  "arlott-domain",

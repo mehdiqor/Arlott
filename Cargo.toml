@@ -4,20 +4,20 @@ resolver = "3"
 exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mehdiqor/Arlott"
 
 [workspace.dependencies]
-arlott-application = { path = "crates/application", version = "0.1.0" }
-arlott-config = { path = "crates/config", version = "0.1.0" }
-arlott-domain = { path = "crates/domain", version = "0.1.0" }
-arlott-git = { path = "crates/git", version = "0.1.0" }
-arlott-manifests = { path = "crates/manifests", version = "0.1.0" }
-arlott-security = { path = "crates/security", version = "0.1.0" }
-arlott-storage = { path = "crates/storage", version = "0.1.0" }
+arlott-application = { path = "crates/application", version = "0.2.0" }
+arlott-config = { path = "crates/config", version = "0.2.0" }
+arlott-domain = { path = "crates/domain", version = "0.2.0" }
+arlott-git = { path = "crates/git", version = "0.2.0" }
+arlott-manifests = { path = "crates/manifests", version = "0.2.0" }
+arlott-security = { path = "crates/security", version = "0.2.0" }
+arlott-storage = { path = "crates/storage", version = "0.2.0" }
 dunce = "1.0"
 keyring = { version = "3.6.3", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }

@@ -34,16 +34,25 @@ def checked_version(tag):
 
 
 def smoke_test(binary, version, root):
-    reported = subprocess.check_output([binary, "--version"], text=True).strip()
+    install_dir = root / "user bin"
+    install_dir.mkdir()
+    installed = install_dir / binary.name
+    shutil.copy2(binary, installed)
+    if Path(shutil.which(binary.name, path=str(install_dir)) or "") != installed:
+        raise RuntimeError("The preview executable did not resolve in the installation directory")
+    reported = subprocess.check_output([installed, "--version"], text=True).strip()
     if reported != f"arlott {version}":
         raise RuntimeError(f"Unexpected executable version: {reported}")
-    subprocess.run([binary, "--help"], check=True, stdout=subprocess.DEVNULL)
-    repository = root / "repository with space"
+    subprocess.run([installed, "--help"], check=True, stdout=subprocess.DEVNULL)
+    repository = root / "repository with space and café"
     repository.mkdir()
     subprocess.run(["git", "init", "--initial-branch=main", "--template="], cwd=repository, check=True)
-    output = subprocess.check_output([binary, "validate", "branch", "--json"], cwd=repository)
+    output = subprocess.check_output([installed, "validate", "branch", "--json"], cwd=repository)
     if json.loads(output)["exitCode"] != 0:
-        raise RuntimeError("The archived CLI failed to validate the fixture repository")
+        raise RuntimeError("The installed CLI failed to validate the fixture repository")
+    installed.unlink()
+    if shutil.which(binary.name, path=str(install_dir)) is not None:
+        raise RuntimeError("The preview executable is still resolvable after uninstall")
 
 
 def package(version, target, output):

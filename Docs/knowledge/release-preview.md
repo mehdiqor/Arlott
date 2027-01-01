@@ -6,10 +6,16 @@
 
 ## Context and decision
 
-The workspace already reports version 0.1.0. The first GitHub distribution uses `v0.1.0` with the GitHub pre-release flag and publishes CLI archives. Hosted builds run with read-only permissions. A separate publish job receives the exact test-passing archives, checks the complete target matrix, computes a checksum manifest, and publishes against the existing tag.
+The first GitHub distribution uses `v0.1.0` with the GitHub pre-release flag and publishes CLI archives. Hosted builds run with read-only permissions. A separate publish job receives the exact test-passing archives, checks the complete target matrix, computes a checksum manifest, and publishes against the existing tag.
 
 ## Consequences and verification
 
 The preview can deliver download links while T31 and T32 qualify stable distribution. The release page lists preview scope. Signed native installers, Desktop bundling, package managers and stable release promotion retain their acceptance checks. A failed matrix job blocks publication of an incomplete set. An explicit main-branch request or separate build tag can retry the workflow while leaving the product tag and public artifact bytes immutable. The build always checks out the product tag. An Apple Silicon runner can test the Intel package with Rosetta.
 
 The [v0.1.0 release](https://github.com/mehdiqor/Arlott/releases/tag/v0.1.0) was published by the [explicit main-branch workflow](https://github.com/mehdiqor/Arlott/actions/runs/52735588840) from the existing product tag. The six target jobs verified their extracted binaries and bundled license texts. Downloading all six public assets confirmed their sizes and SHA-256 digests against the published manifest. The tagged source is unchanged. Revisit this decision when signing identities, Desktop bundles and the stable release gates are ready.
+
+## v0.2.0 CLI preview
+
+The zero-series minor bump includes the Hook task graph and transactional `release edit` manifest previews and guarded writes. It also includes the CLI output fix from the [cross-interface audit](local-cross-interface-regression-audit.md#regression-fixes). The desktop source version is synchronized with the workspace.
+
+For an upgrade from v0.1.0, [verify the new archive](../DISTRIBUTION.md#github-cli-previews), replace the installed binary with the matching OS and CPU build, and confirm the resolved binary reports `arlott 0.2.0`. Hook wrappers record the executable path used at installation. When upgrading an installation at a different path, use `hooks doctor` to check the recorded path and follow the dispatcher repair guidance. Desktop installer and package manager qualification remains with T31.
