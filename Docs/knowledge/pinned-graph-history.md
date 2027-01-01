@@ -49,3 +49,7 @@ The Windows workspace suite and Clippy passed. A separate WSL attempt passed the
 ## Revisit when
 
 The [desktop viewport](window-scoped-graph-viewport.md) binds index lifetimes to native windows and tracks retained snapshots plus in-flight builds in the process-wide graph ledger. [D03](../ROADMAP.md#discoveries-and-scope-changes) closes the backend snapshot memory budget. Revisit the estimator constants or row representation if a new field increases snapshot retention, or if Windows and Linux measurements under T30/T37 diverge materially from the deterministic estimate. Measure dense histories and compare backend cost across operating systems before tuning index or page storage. Re-evaluate batch round-trip cost if reftable misses the viewport budget on representative histories.
+
+### Reftable cancellation fixture on Linux
+
+The [Linux Workspace run](https://github.com/mehdiqor/Arlott/actions/runs/53145146737/job/164571562133) reached the test's batch-start deadline without a marker. The test now reports a Git result that arrives before the marker, gives setup twenty seconds, and measures cancellation against a separate five-second deadline. The wrapper signals batch entry with a shell builtin before blocking. Run `cargo test -p arlott-git --test repository cancellation_interrupts_a_running_reftable_batch --locked`. The fixture adjustment has no release impact.

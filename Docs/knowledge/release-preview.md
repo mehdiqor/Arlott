@@ -19,3 +19,7 @@ The [v0.1.0 release](https://github.com/mehdiqor/Arlott/releases/tag/v0.1.0) was
 The zero-series minor bump includes the Hook task graph and transactional `release edit` manifest previews and guarded writes. It also includes the CLI output fix from the [cross-interface audit](local-cross-interface-regression-audit.md#regression-fixes). The desktop source version is synchronized with the workspace.
 
 For an upgrade from v0.1.0, [verify the new archive](../DISTRIBUTION.md#github-cli-previews), replace the installed binary with the matching OS and CPU build, and confirm the resolved binary reports `arlott 0.2.0`. Hook wrappers record the executable path used at installation. When upgrading an installation at a different path, use `hooks doctor` to check the recorded path and follow the dispatcher repair guidance. Desktop installer and package manager qualification remains with T31.
+
+### Windows CLI stack and preview smoke
+
+The [Windows Workspace run](https://github.com/mehdiqor/Arlott/actions/runs/53145146737/job/164571562247) reported stack overflow in the CLI subprocess for hook commands and an approved worktree workflow. The Windows binary now reserves 4 MiB and the CLI pins the dispatcher future on the heap. The preview package smoke probes hook status from the installed executable in addition to Git validation. Verify the native Windows CLI integration suite and the Windows x64 and ARM64 archive jobs. The runtime correction has patch impact.

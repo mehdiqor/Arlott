@@ -47,9 +47,11 @@ def smoke_test(binary, version, root):
     repository = root / "repository with space and café"
     repository.mkdir()
     subprocess.run(["git", "init", "--initial-branch=main", "--template="], cwd=repository, check=True)
-    output = subprocess.check_output([installed, "validate", "branch", "--json"], cwd=repository)
-    if json.loads(output)["exitCode"] != 0:
-        raise RuntimeError("The installed CLI failed to validate the fixture repository")
+    for command in (("validate", "branch"), ("hooks", "status")):
+        output = subprocess.check_output([installed, *command, "--json"], cwd=repository)
+        result = json.loads(output)
+        if result["exitCode"] != 0 or result["command"] != " ".join(command):
+            raise RuntimeError(f"The installed CLI returned an invalid response for {command}")
     installed.unlink()
     if shutil.which(binary.name, path=str(install_dir)) is not None:
         raise RuntimeError("The preview executable is still resolvable after uninstall")

@@ -145,8 +145,7 @@ async fn main() -> ExitCode {
         return report_exit(Report::error(Some("commit"), error), cli.json);
     }
     let cancellation = CancellationToken::new();
-    let work = execute(command, cli.repo, &cancellation);
-    tokio::pin!(work);
+    let mut work = Box::pin(execute(command, cli.repo, &cancellation));
     let report = tokio::select! {
         result = &mut work => result,
         signal = tokio::signal::ctrl_c() => {

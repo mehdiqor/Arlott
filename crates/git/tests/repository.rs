@@ -432,26 +432,29 @@ async fn cancellation_interrupts_a_running_reftable_batch() {
         concat!(
             "#!/bin/sh\n",
             "if [ \"$1\" = cat-file ] && [ \"$2\" = --batch ]; then\n",
-            "  touch batch-started\n  exec sleep 30\nfi\n",
+            "  : > batch-started || exit 1\n  exec sleep 60\nfi\n",
             "exec git \"$@\"\n",
         ),
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    let git = Git::new(wrapper, Duration::from_secs(8));
+    let git = Git::new(wrapper, Duration::from_secs(45));
     let cancel = CancellationToken::new();
     let marker = fixture.repository.join("batch-started");
-    let (result, observed) = tokio::join!(git.graph_history(&fixture.repository, &cancel), async {
-        let result = tokio::time::timeout(Duration::from_secs(5), async {
+    let history = git.graph_history(&fixture.repository, &cancel);
+    tokio::pin!(history);
+    tokio::select! {
+        result = &mut history => panic!("graph ended before entering the batch: {result:?}"),
+        started = tokio::time::timeout(Duration::from_secs(20), async {
             while !marker.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        })
-        .await;
-        cancel.cancel();
-        result
-    });
-    observed.expect("batch process started");
+        }) => started.expect("batch process started"),
+    }
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), history)
+        .await
+        .expect("cancelled batch exits promptly");
     assert!(matches!(
         result,
         Err(GitError::Process(ProcessError::Cancelled))
