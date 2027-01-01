@@ -43,7 +43,19 @@ The preview reads each configured `versionFile` from the pinned head and finds r
 
 Literal version and dependency discovery supports package.json, Cargo.toml, pyproject.toml and .NET project files. Generic JSON or TOML version files can supply `versionKey` as a JSON pointer or dotted TOML key. Use `dependsOn` for explicit ordering edges. Unsupported internal constraints, ambiguous manifest values and dependency cycles block planning. Native install or restore commands are unnecessary for these reads.
 
-The current multi-project planner uses stable semantic versions. JSON includes publication order, reasons, old and proposed constraints where the format is supported, and the required dependency version when a replacement needs review. The preview does not edit manifests or tags. Transactional edits are tracked in T27.
+The current multi-project planner uses stable semantic versions. JSON includes publication order, reasons, old and proposed constraints where the format is supported, and the required dependency version when a replacement needs review.
+
+## Transactional manifest edits
+
+Run `arlott release edit --head HEAD --json` to preview minimal per-file patches for a monorepo release plan. Repeat `--project NAME` to seed projects as in `release preview`. Preview projects, dependency updates, the changelog, per-file changes and unified diffs, existing affected lockfiles, blockers and a digest-bound operation id. The preview does not modify manifests or tags.
+
+Pass `--approve DIGEST` from that preview to apply exactly that plan. The digest binds the repository, policy, pinned head, reachable tags, manifest paths and before/after hashes. Edits read each manifest from the pinned head and require the working-tree file to match it; a dirty or changed manifest conflicts before any write. Each file becomes one guarded execution step in a stored operation plan. Replaying a completed approval verifies the pinned inputs and returns the receipt without rewriting files. A failed or conflicted operation requires a fresh preview.
+
+Current edit adapters cover `package.json`, `Cargo.toml`, `pyproject.toml`, .NET project files (`csproj`, `fsproj` and `vbproj`) and generic JSON or TOML version files configured with `versionKey`. Minimal replacements preserve untouched bytes, whitespace and line endings. Ambiguous keys, unsupported dependency constraints, malformed targets and unrepresentable entries reject the plan. The remaining adapters in the edit contract table below are proposed follow-up [D15](ROADMAP.md#discoveries-and-scope-changes).
+
+An existing lockfile in the manifest directory or a relevant ancestor that would be affected by a dependency-range edit blocks preview and approval with `release.lockfile_required`. Lockfile regeneration requires content-bound trust and explicit permission (T16), so publication stays blocked instead of leaving a stale lockfile. Version-only edits do not require a lockfile update. Apply rechecks lockfile presence, so a lockfile created after preview still blocks.
+
+Applying follows the edit contract: same-directory temporary files preserve existing modes, the expected original hash is checked before replacement, the result is reread and validated, and each applied file is journaled. On failure only files that still match the exact tool-written bytes are restored; files with later user edits are preserved and reported. An unconfirmed post-write read pauses the operation for inspection and a fresh preview.
 
 ## Golden example
 
@@ -59,6 +71,8 @@ A breaking change moves shared from 1.2.0 to 2.0.0. Web 2.4.1 requires ^1.2.0. W
 | Java | Literal properties in pom.xml and gradle.properties. Reject ambiguous parent overrides. |
 | PHP / Dart | composer.json and pubspec.yaml. Preserve absent optional version fields unless opted in. |
 | Generic | Explicit path and field selectors for JSON, YAML, XML, TOML or one matched text span. Require exactly one match. |
+
+The table describes the planned adapter catalog; current read and edit support covers the subset listed under [Transactional manifest edits](#transactional-manifest-edits). Remaining adapters are proposed in D15.
 
 Each adapter reports discovery, confidence, read and write support. Never execute project builds to discover a value. Generate minimal patches preserving whitespace, encoding and line endings. Show the complete diff including changelog and lockfile implications. Run a lockfile tool only with content trust and explicit permission. If a required lock cannot be regenerated and checked, block publication.
 

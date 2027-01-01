@@ -399,7 +399,7 @@ impl Cancellation for RunCancellation<'_> {
 }
 
 /// Give a fresh preview a new attempt while preserving exact approval replay.
-pub(super) fn approval_attempt(approval: Option<&str>) -> Result<Option<String>, Diagnostic> {
+pub(crate) fn approval_attempt(approval: Option<&str>) -> Result<Option<String>, Diagnostic> {
     if let Some(approval) = approval {
         return Ok(approval
             .split_once('.')
@@ -410,7 +410,7 @@ pub(super) fn approval_attempt(approval: Option<&str>) -> Result<Option<String>,
     Ok(Some(format!("{:032x}", u128::from_be_bytes(bytes))))
 }
 
-pub(super) fn verify_approval(
+pub(crate) fn verify_approval(
     plan: &ExecutionPlan,
     approval: Option<&str>,
 ) -> Result<(), Diagnostic> {
@@ -444,7 +444,7 @@ fn path_text(path: &Path) -> Result<&str, Diagnostic> {
     })
 }
 
-pub(super) fn timestamp() -> Result<i64, Diagnostic> {
+pub(crate) fn timestamp() -> Result<i64, Diagnostic> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -452,7 +452,7 @@ pub(super) fn timestamp() -> Result<i64, Diagnostic> {
         .ok_or_else(Diagnostic::workflow_state)
 }
 
-pub(super) fn state_path() -> Result<PathBuf, Diagnostic> {
+pub(crate) fn state_path() -> Result<PathBuf, Diagnostic> {
     let directory = env::var_os("ARLOTT_STATE_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -474,7 +474,7 @@ pub(super) fn state_path() -> Result<PathBuf, Diagnostic> {
     Ok(directory.join("operations.sqlite3"))
 }
 
-pub(super) fn open_state() -> Result<Storage, Diagnostic> {
+pub(crate) fn open_state() -> Result<Storage, Diagnostic> {
     let path = state_path()?;
     let directory = path.parent().ok_or_else(Diagnostic::workflow_state)?;
     let mut builder = fs::DirBuilder::new();

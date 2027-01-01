@@ -429,6 +429,115 @@ impl Diagnostic {
         }
     }
 
+    pub fn release_edit_issue(
+        key: &'static str,
+        message: impl Into<String>,
+        details: Option<Value>,
+    ) -> Self {
+        Self {
+            exit: 4,
+            key,
+            message: message.into(),
+            details,
+        }
+    }
+
+    pub fn release_edit_retry() -> Self {
+        Self {
+            exit: 6,
+            key: "release.edit_retry",
+            message:
+                "The previous release edit stopped with a conflict or failure. Generate a fresh preview before applying again."
+                    .into(),
+            details: None,
+        }
+    }
+
+    pub fn release_lockfile_blocked(details: Value) -> Self {
+        Self {
+            exit: 4,
+            key: "release.lockfile_required",
+            message:
+                "A dependency range edit affects an existing lockfile. Regenerate and verify the lockfile before applying manifest edits."
+                    .into(),
+            details: Some(details),
+        }
+    }
+
+    pub fn release_edit_execution(
+        error: arlott_application::execution::ExecutionError,
+        restored: Vec<String>,
+        preserved: Vec<String>,
+    ) -> Self {
+        use arlott_application::execution::{EffectError, ExecutionError};
+        let (exit, key, message) = match &error {
+            ExecutionError::PlanChanged
+            | ExecutionError::MissingAuthorization
+            | ExecutionError::InvalidAuthorization => (
+                6,
+                "release.approval_changed",
+                "The release edit preview changed. Generate a fresh preview and approval digest.",
+            ),
+            ExecutionError::Locked { .. } => (
+                6,
+                "release.edit_busy",
+                "Wait for the other operation using the manifest before retrying.",
+            ),
+            ExecutionError::Conflict { .. } => (
+                6,
+                "release.edit_conflict",
+                "A manifest changed after the preview. Restore the pinned content or preview again.",
+            ),
+            ExecutionError::StepFailed { .. } => (
+                6,
+                "release.edit_conflict",
+                "A manifest step failed earlier. Restore the pinned content and preview again.",
+            ),
+            ExecutionError::Effect {
+                error: EffectError::Cancelled,
+                ..
+            } => (
+                130,
+                "operation.cancelled",
+                "The release edit was cancelled.",
+            ),
+            ExecutionError::Effect {
+                error: EffectError::Unconfirmed,
+                ..
+            } => (
+                6,
+                "release.edit_unconfirmed",
+                "The manifest write outcome is unconfirmed. Inspect the file and generate a fresh preview before applying again.",
+            ),
+            ExecutionError::Effect { .. } => {
+                (7, "release.edit_failed", "The manifest write failed.")
+            }
+            ExecutionError::Store(_) => (
+                7,
+                "release.state_unavailable",
+                "The local release edit journal is unavailable.",
+            ),
+            ExecutionError::InvalidPlan(_)
+            | ExecutionError::InvalidInput(_)
+            | ExecutionError::InvalidJournal(_) => {
+                (7, "release.edit_plan", "The release edit plan is invalid.")
+            }
+        };
+        let details = (!restored.is_empty() || !preserved.is_empty()).then(|| {
+            json!({
+                "error": error.to_string(),
+                "restored": restored,
+                "preserved": preserved,
+            })
+        });
+        Self {
+            exit,
+            key,
+            message: message.into(),
+            details,
+        }
+    }
+
     pub fn workflow_state() -> Self {
         Self {
             exit: 7,
@@ -862,6 +971,10 @@ impl Report {
             } => write_hooks_text(writer, command, data, findings),
             Self::HookRun { data, .. } => write_hook_run_text(writer, data),
             Self::Worktree { command, data, .. } => write_worktree_text(writer, command, data),
+            Self::Release {
+                command: "release edit",
+                data,
+            } => write_release_edit_text(writer, data),
             Self::Release { data, .. } => writeln!(writer, "{data:#}"),
             Self::Config { data, .. } | Self::Structured { data, .. } => {
                 writeln!(writer, "{data:#}")
@@ -869,6 +982,77 @@ impl Report {
             Self::Error { .. } => Ok(()),
         }
     }
+}
+
+fn write_release_edit_text(writer: &mut impl Write, data: &Value) -> io::Result<()> {
+    let preview = data["preview"].as_bool().unwrap_or(false);
+    writeln!(
+        writer,
+        "{} at {}",
+        if preview {
+            "Release edit preview"
+        } else {
+            "Applied release edit"
+        },
+        data["head"].as_str().unwrap_or("")
+    )?;
+    for edit in data["edits"].as_array().into_iter().flatten() {
+        writeln!(
+            writer,
+            "\n{} ({})",
+            edit["path"].as_str().unwrap_or(""),
+            edit["format"].as_str().unwrap_or("")
+        )?;
+        if let Some(diff) = edit["diff"].as_str()
+            && !diff.is_empty()
+        {
+            write!(writer, "{diff}")?;
+        }
+    }
+    for lockfile in data["lockfiles"].as_array().into_iter().flatten() {
+        writeln!(
+            writer,
+            "Lockfile {}: {} ({})",
+            lockfile["path"].as_str().unwrap_or(""),
+            if lockfile["required"].as_bool().unwrap_or(false) {
+                "required"
+            } else {
+                "unchanged"
+            },
+            lockfile["reason"].as_str().unwrap_or(
+                if lockfile["required"].as_bool().unwrap_or(false) {
+                    "regenerate before applying"
+                } else {
+                    "no dependency range edit"
+                }
+            )
+        )?;
+    }
+    if let Some(operation) = data["operationId"].as_str() {
+        writeln!(writer, "Operation {operation}")?;
+        if let Some(digest) = data["bindingDigest"].as_str() {
+            writeln!(writer, "Approval {digest}")?;
+        }
+    }
+    if preview {
+        if data["canApply"].as_bool().unwrap_or(false) {
+            writeln!(
+                writer,
+                "Apply this exact preview with --approve {}",
+                data["bindingDigest"].as_str().unwrap_or("")
+            )?;
+        } else {
+            writeln!(writer, "This edit plan cannot be applied.")?;
+        }
+    } else if let Some(applied) = data["applied"].as_array() {
+        writeln!(writer, "Applied {} manifest(s)", applied.len())?;
+    }
+    if let Some(changelog) = data["changelog"].as_str()
+        && !changelog.is_empty()
+    {
+        writeln!(writer, "\nChangelog\n{changelog}")?;
+    }
+    Ok(())
 }
 
 fn write_worktree_text(writer: &mut impl Write, command: &str, data: &Value) -> io::Result<()> {

@@ -16,6 +16,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Releases | [Preview tags and qualified promotion](release-preview.md) | Release policy and workflow | R06, T31, T32 |
 | Releases | [Select a baseline from reachable tags by precedence](reachable-release-baselines.md) | Verified | R07, T25, T26, T28 |
 | Monorepo | [Compute dependent bumps from pinned version files](pinned-monorepo-dependencies.md) | Verified | R08, T26, T27 |
+| Monorepo | [Apply manifest edits as guarded byte patches](transactional-manifest-edits.md) | Verified on macOS ARM64 | R08, T27, D14, D15 |
 | Desktop | [Bind repository handles to their native window](window-scoped-desktop-sessions.md) | Verified | R18, T33 |
 | Git graph | [Build graph pages from pinned Git history](pinned-graph-history.md) | Verified on Windows and macOS; snapshot memory limits on macOS | R13, R19, T34, D03 |
 | Desktop | [Bind desktop approvals to checkout state](desktop-workflow-approvals.md) | Verified on macOS, Windows and Linux | R18, T36 |

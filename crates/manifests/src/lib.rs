@@ -1,5 +1,8 @@
 //! Literal project manifest discovery from pinned bytes.
 
+pub mod diff;
+pub mod edit;
+
 mod unique_json;
 
 use arlott_application::monorepo::{Dependency, Manifest, ProjectSpec};
@@ -16,6 +19,19 @@ pub enum Format {
     Toml,
 }
 
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Cargo => "cargo",
+            Self::Python => "python",
+            Self::Dotnet => "dotnet",
+            Self::Json => "json",
+            Self::Toml => "toml",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("unsupported project manifest format")]
@@ -26,6 +42,27 @@ pub enum Error {
     Version,
     #[error("internal dependency range cannot be interpreted safely")]
     Constraint,
+    #[error("manifest edit cannot be located, is ambiguous or fails validation")]
+    Edit,
+}
+
+pub(crate) fn format_of(spec: &ProjectSpec) -> Result<Format, Error> {
+    let path = Path::new(&spec.version_file);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Error::Format)?;
+    match name {
+        "package.json" => Ok(Format::Node),
+        "Cargo.toml" => Ok(Format::Cargo),
+        "pyproject.toml" => Ok(Format::Python),
+        _ => match path.extension().and_then(|extension| extension.to_str()) {
+            Some("csproj" | "fsproj" | "vbproj") => Ok(Format::Dotnet),
+            Some("json") => Ok(Format::Json),
+            Some("toml") => Ok(Format::Toml),
+            _ => Err(Error::Format),
+        },
+    }
 }
 
 pub fn read(spec: &ProjectSpec, bytes: &[u8]) -> Result<(Format, Manifest), Error> {
@@ -34,29 +71,60 @@ pub fn read(spec: &ProjectSpec, bytes: &[u8]) -> Result<(Format, Manifest), Erro
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
     let path = Path::new(&spec.version_file);
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(Error::Format)?;
-    let (format, manifest) = match name {
-        "package.json" => (Format::Node, node(text, spec.version_key.as_deref())?),
-        "Cargo.toml" => (Format::Cargo, cargo(text, spec.version_key.as_deref())?),
-        "pyproject.toml" => (Format::Python, python(text, spec.version_key.as_deref())?),
-        _ => match path.extension().and_then(|extension| extension.to_str()) {
-            Some("csproj" | "fsproj" | "vbproj") => (
-                Format::Dotnet,
-                dotnet(
-                    text,
-                    path.file_stem().and_then(|stem| stem.to_str()),
-                    spec.version_key.as_deref(),
-                )?,
-            ),
-            Some("json") => (Format::Json, node(text, spec.version_key.as_deref())?),
-            Some("toml") => (Format::Toml, cargo(text, spec.version_key.as_deref())?),
-            _ => return Err(Error::Format),
-        },
+    let format = format_of(spec)?;
+    let manifest = match format {
+        Format::Node | Format::Json => node(text, spec.version_key.as_deref())?,
+        Format::Cargo | Format::Toml => cargo(text, spec.version_key.as_deref())?,
+        Format::Python => python(text, spec.version_key.as_deref())?,
+        Format::Dotnet => dotnet(
+            text,
+            path.file_stem().and_then(|stem| stem.to_str()),
+            spec.version_key.as_deref(),
+        )?,
     };
     Ok((format, manifest))
+}
+
+/// Existing lockfiles that can be affected by edits to this manifest, nearest first.
+pub fn lockfile_paths(format: Format, manifest_path: &str) -> Vec<String> {
+    let names: &[&str] = match format {
+        Format::Node => &[
+            "package-lock.json",
+            "npm-shrinkwrap.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+        ],
+        Format::Cargo => &["Cargo.lock"],
+        Format::Python => &["poetry.lock", "uv.lock", "pdm.lock"],
+        Format::Dotnet => &["packages.lock.json"],
+        Format::Json | Format::Toml => &[],
+    };
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut directories = Vec::new();
+    let mut current = Path::new(manifest_path).parent();
+    while let Some(directory) = current {
+        directories.push(directory.to_string_lossy().replace('\\', "/"));
+        current = directory.parent();
+    }
+    if format == Format::Dotnet {
+        directories.truncate(1);
+    }
+    let mut paths = Vec::new();
+    for directory in directories {
+        for name in names {
+            let path = if directory.is_empty() {
+                (*name).to_owned()
+            } else {
+                format!("{directory}/{name}")
+            };
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
 }
 
 fn node(text: &str, selector: Option<&str>) -> Result<Manifest, Error> {

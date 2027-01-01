@@ -4,7 +4,7 @@
 
 **Reviewed** · 2026-12-22
 
-**Area and references** · R08, T26, [monorepo planning](../RELEASE.md#monorepo-planning)
+**Area and references** · R08, T26, T27, [monorepo planning](../RELEASE.md#monorepo-planning)
 
 ## Context and evidence
 
@@ -18,4 +18,4 @@ Compute direct, shared-group and dependent bumps until no bump increases. Order 
 
 ## Verification and revisit
 
-Run `cargo test --workspace --all-features --locked`. Independent, grouped and fixed modes must produce the fixture's expected versions and dependency order. A cyclic graph must report its project path. Compare the worktree bytes and refs before and after the preview. Use the observed object and dependency locations as inputs when T27 adds guarded edits.
+Run `cargo test --workspace --all-features --locked`. Independent, grouped and fixed modes must produce the fixture's expected versions and dependency order. A cyclic graph must report its project path. Compare the worktree bytes and refs before and after the preview. T27 applies guarded byte-preserving edits from these locations; see [transactional manifest edits](transactional-manifest-edits.md).

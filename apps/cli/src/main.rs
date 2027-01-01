@@ -5,6 +5,7 @@ mod hooks;
 mod monorepo;
 mod output;
 mod release;
+mod release_edit;
 mod trust;
 mod workflow;
 mod worktree;
@@ -86,7 +87,7 @@ impl Command {
             Self::Trust(options) => options.name(),
             Self::Hooks(options) => options.name(),
             Self::Worktree(options) => options.name(),
-            Self::Release(_) => "release preview",
+            Self::Release(options) => options.name(),
             Self::Changelog(_) => "changelog generate",
             Self::Workflow(options) => options.name(),
             Self::Validate {
@@ -202,7 +203,7 @@ async fn execute(
             return worktree::run(options, &directory, &git, cancel).await;
         }
         Command::Release(options) => {
-            return release::preview(options, &directory, &git, cancel).await;
+            return release::run(options, &directory, &git, cancel).await;
         }
         Command::Changelog(options) => {
             return release::changelog(options, &directory, &git, cancel).await;

@@ -1,7 +1,7 @@
 #[path = "workflow_local.rs"]
 mod local;
 #[path = "workflow_worktree.rs"]
-mod worktree;
+pub(crate) mod worktree;
 
 use crate::{
     commit::{self, Settings},

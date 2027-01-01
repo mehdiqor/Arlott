@@ -1,6 +1,8 @@
-//! Project definitions and read-only ownership of paths at a pinned release head.
+//! Project definitions, ownership of paths at a pinned release head and guarded manifest edits.
 
+use crate::execution::{ExecutionError, ExecutionPlan, ExecutionStep, digest_fields};
 use arlott_domain::monorepo::{Strategy, Version};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Specification {
     pub strategy: Strategy,
@@ -66,4 +68,83 @@ pub struct Dependency {
     pub package: String,
     pub constraint: Option<String>,
     pub location: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    pub before_hash: String,
+    pub after_hash: String,
+}
+
+/// Bind one guarded manifest replacement per file to a fresh approval attempt.
+pub fn edit_plan(
+    repository: &str,
+    policy_digest: &str,
+    head: &str,
+    worktree: &str,
+    files: &[FileChange],
+    attempt: Option<&str>,
+) -> Result<ExecutionPlan, ExecutionError> {
+    if files.is_empty() {
+        return Err(ExecutionError::InvalidPlan(
+            "at least one manifest edit is required",
+        ));
+    }
+    let mut paths = BTreeSet::new();
+    let mut sorted: Vec<&FileChange> = files.iter().collect();
+    sorted.sort_by(|left, right| left.path.cmp(&right.path));
+    let mut steps = Vec::with_capacity(sorted.len());
+    for (index, file) in sorted.into_iter().enumerate() {
+        if file.path.is_empty()
+            || file.before_hash.is_empty()
+            || file.after_hash.is_empty()
+            || !paths.insert(file.path.as_str())
+        {
+            return Err(ExecutionError::InvalidPlan(
+                "manifest edits must have unique paths and content hashes",
+            ));
+        }
+        steps.push(ExecutionStep {
+            id: format!("edit-manifest-{index}"),
+            effect: "edit-manifest".to_owned(),
+            branch: "HEAD".to_owned(),
+            depends_on: Vec::new(),
+            guards: vec![
+                format!("path:{}", file.path),
+                format!("before:{}", file.before_hash),
+                format!("after:{}", file.after_hash),
+            ],
+            resources: vec![
+                format!("repository:{repository}"),
+                format!("path:{}", file.path),
+            ],
+            strategy: None,
+            protected_target: false,
+        });
+    }
+    let expected_refs = BTreeMap::from([("HEAD".to_owned(), Some(head.to_owned()))]);
+    let mut plan = ExecutionPlan::new(
+        "edit-preview",
+        repository,
+        "release.edit",
+        head,
+        worktree,
+        policy_digest,
+        expected_refs,
+        steps,
+    )?;
+    let mut fields = vec![
+        "arlott-release-edit-operation-v1",
+        repository,
+        plan.plan_digest.as_str(),
+    ];
+    fields.extend(attempt);
+    let operation = digest_fields(fields);
+    plan.binding_digest = match attempt {
+        Some(attempt) => format!("{attempt}.{operation}"),
+        None => operation.clone(),
+    };
+    plan.operation_id = operation;
+    Ok(plan)
 }

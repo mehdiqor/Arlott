@@ -102,8 +102,9 @@ Publish a multi-project release and recover safely from partial completion.
 - [x] **T26 · Build project discovery and dependency propagation.** R08 · Requires T25.
   - Pass fixed, grouped and independent examples. Explain every change and identify cycles.
   - `cargo test --workspace --all-features --locked` passed on macOS ARM64. Real Git fixtures plan all three strategies from pinned manifests, preserve dirty version files, explain propagated bumps and report a cycle path. Reader fixtures verify all four supported manifest families and reject ambiguous JSON, inherited versions and XML DTDs. [Monorepo evidence](knowledge/pinned-monorepo-dependencies.md).
-- [ ] **T27 · Implement manifest adapters and transactional edit plan.** R08 · Requires T11, T26.
+- [x] **T27 · Implement manifest adapters and transactional edit plan.** R08 · Requires the verified local T11 checkpoint ([D14](ROADMAP.md#discoveries-and-scope-changes)), T26.
   - For each supported adapter compare golden diffs, untouched formatting, stale file protection and lockfile behavior.
+  - `cargo test -p arlott-manifests --test edit --locked` (12 passed), `cargo test -p arlott-git --test manifest_effect --locked` (8 passed) and `cargo test -p arlott --test release_edit --locked` (7 passed) passed on macOS ARM64; the workspace all-feature suite, strict Clippy, `cargo fmt --all -- --check` and `node scripts/check-architecture.mjs` passed. Fixtures cover golden diffs and byte-preserving edits for Node, Cargo, Python, .NET and generic JSON/TOML, CRLF, stale and dirty manifest conflicts, affected and late-created lockfile blocking, unsupported constraints, completed approval replay, and rollback of unchanged tool writes. [Manifest edit evidence](knowledge/transactional-manifest-edits.md). Proposed [D15](ROADMAP.md#discoveries-and-scope-changes) covers remaining edit-catalog adapters.
 - [ ] **T28 · Coordinate protected release, signed tags, notes and return reviews.** R07 R15 · Requires T24, T27.
   - Run the simultaneous hotfix case from WORKFLOWS, inject timeout after publishing and verify no duplicate tag or review.
 

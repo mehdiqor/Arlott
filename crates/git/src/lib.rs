@@ -10,6 +10,7 @@ mod history;
 pub mod history_ops;
 mod hook_tasks;
 mod hooks;
+pub mod manifest_effect;
 mod process;
 mod release;
 mod snapshot;
