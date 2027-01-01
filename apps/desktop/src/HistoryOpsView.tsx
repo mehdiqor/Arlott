@@ -67,12 +67,12 @@ export function HistoryOpsView({ repository, revision, onChanged }: {
   }, [repository.handle, revision]);
 
   const loadBlame = useCallback(async () => {
-    if (!path.trim()) return;
+    if (!path) return;
     setInspectBusy(true);
     setInspectError(null);
     setFileHistory(null);
     try {
-      setBlame(await workflowsBridge.blame(repository.handle, path.trim()));
+      setBlame(await workflowsBridge.blame(repository.handle, path));
     } catch (failure) {
       setBlame(null);
       setInspectError(describeError(failure));
@@ -82,12 +82,12 @@ export function HistoryOpsView({ repository, revision, onChanged }: {
   }, [path, repository.handle]);
 
   const loadFileHistory = useCallback(async () => {
-    if (!path.trim()) return;
+    if (!path) return;
     setInspectBusy(true);
     setInspectError(null);
     setBlame(null);
     try {
-      setFileHistory(await workflowsBridge.fileHistory(repository.handle, path.trim()));
+      setFileHistory(await workflowsBridge.fileHistory(repository.handle, path));
     } catch (failure) {
       setFileHistory(null);
       setInspectError(describeError(failure));
@@ -233,8 +233,8 @@ export function HistoryOpsView({ repository, revision, onChanged }: {
           <input value={path} onChange={(event) => setPath(event.target.value)} placeholder="src/example.ts" aria-label="File path for blame and history" />
         </label>
         <div className="button-row">
-          <button type="button" disabled={!path.trim() || inspectBusy} onClick={() => void loadBlame()}>Show blame</button>
-          <button type="button" disabled={!path.trim() || inspectBusy} onClick={() => void loadFileHistory()}>Show file history</button>
+          <button type="button" disabled={!path || inspectBusy} onClick={() => void loadBlame()}>Show blame</button>
+          <button type="button" disabled={!path || inspectBusy} onClick={() => void loadFileHistory()}>Show file history</button>
         </div>
         {inspectError && <p className="error" role="alert">{inspectError}</p>}
         {blame && (

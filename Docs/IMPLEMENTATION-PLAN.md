@@ -116,6 +116,7 @@ Certify the complete experience on supported platforms before making a public re
   - Compare all interfaces for the same intent. Test narrow terminal, redirected I/O, cancellation and SARIF.
 - [ ] **T30 · Execute full regression, compatibility and performance matrix.** R01 R17 R18 R19 R20 · Requires T13, T29, T37, T41.
   - Attach test results for each requirement and legacy case. Investigate regressions against recorded baselines.
+  - The [2027-01-01 local checkpoint](knowledge/local-cross-interface-regression-audit.md) records 186 workspace tests, two opt-in graph fixtures, 18 desktop Rust tests, eight Chromium journeys, CLI PTY checks, a local archive smoke test and native macOS startup. The [D16–D20 regression fixes](knowledge/local-cross-interface-regression-audit.md#regression-fixes) passed locally. Unfinished T29/T37/T41, native WebView editing and cross-platform qualification keep T30 open.
 - [ ] **T31 · Build signed release candidates and channel metadata.** R06 · Requires T04, T29, T37, T41.
   - Verify actual installs on six targets and each applicable channel, upgrade, checksum failure and removal.
 - [ ] **T32 · Prepare public repository and release review.** R06 R17 · Requires T30, T31.

@@ -45,6 +45,7 @@ export interface FileDiffView {
   binary: boolean;
   large: boolean;
   hunks: DiffHunk[];
+  digest: string;
   indexOid: string | null;
   baseOid: string | null;
   mode: number | null;
@@ -225,7 +226,7 @@ const rawWorkflows = {
     handle: string,
     path: string,
     unstage: boolean,
-    selection: Record<string, number[]>,
+    selection: { lines: Record<string, number[]>; diffDigest: string },
     approval?: string,
   ) =>
     invoke<ActionResponse>("workspace_stage_selection", {

@@ -30,6 +30,7 @@ Start with the affected module or a task ID. Consult the linked evidence before 
 | Hooks | [Run hook task graphs with trust, bounded concurrency and forwarding](hook-task-execution.md) | Verified locally on macOS ARM64 | R10, T12, T13, D12 |
 | AI | [Why model routing stops on a denied destination](ai-routing-privacy.md) | Design decision | R20, T38–T41 |
 | Workspace | [Verify architecture boundaries with Cargo metadata](cargo-architecture-boundaries.md) | Verified | R17, T01 |
+| QA | [Cross-interface regression audit](local-cross-interface-regression-audit.md) | Five defects fixed and verified locally. Outstanding native and release checks. | R09, R12, R18, R19, T29, T30, D16–D20 |
 
 ## Maintaining the index
 

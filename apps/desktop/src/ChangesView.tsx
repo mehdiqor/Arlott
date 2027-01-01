@@ -163,9 +163,10 @@ export function ChangesView({ repository, revision, onChanged, onOpenConflicts }
     if (!Object.keys(payload).length) return;
     const path = selected.path;
     const staged = selected.staged;
+    const request = { lines: payload, diffDigest: diff.digest };
     void runner.preview(
       `${staged ? "Unstage" : "Stage"} selected lines in ${path}`,
-      (approval) => workflowsBridge.stageSelection(repository.handle, path, staged, payload, approval),
+      (approval) => workflowsBridge.stageSelection(repository.handle, path, staged, request, approval),
     );
   }
 

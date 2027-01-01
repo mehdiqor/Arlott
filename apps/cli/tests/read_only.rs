@@ -596,6 +596,37 @@ fn previews_a_commit_from_staged_scope_without_mutating_the_checkout() {
 }
 
 #[test]
+fn redirected_preview_escapes_controls_and_json_preserves_the_message() {
+    let root = tempfile::tempdir().expect("standalone preview");
+    let body = "روش\n\tmarker \u{1b}\u{85}\r next";
+    let args = [
+        "commit",
+        "--preview",
+        "--no-color",
+        "--type",
+        "feat",
+        "--subject",
+        "check output",
+        "--body",
+        body,
+    ];
+    let text = arlott(root.path(), &args, true);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(text.stderr.is_empty());
+    assert_eq!(
+        contents(&text.stdout),
+        "feat: check output\n\nروش\n\tmarker \\u{1b}\\u{85}\\r next\n"
+    );
+    let mut args = args.to_vec();
+    args.push("--json");
+    let structured = arlott(root.path(), &args, true);
+    assert_eq!(
+        json(&structured, 0)["data"]["message"],
+        format!("feat: check output\n\n{body}")
+    );
+}
+
+#[test]
 fn history_preserves_empty_commit_messages_and_distinguishes_an_empty_range() {
     let (checkout, base) = detached();
     let root = checkout.path();

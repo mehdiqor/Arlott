@@ -25,6 +25,7 @@ pub(crate) enum BridgeError {
     GraphMemory,
     GraphTimeout,
     PlanChanged,
+    StaleDiff,
     Conflict,
     StateUnavailable,
     Unavailable,

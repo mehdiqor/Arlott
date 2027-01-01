@@ -51,6 +51,7 @@ const messages = {
   graphMemory: "This history exceeds the graph memory budget. Close another graph window or use a repository with less history.",
   graphTimeout: "Git history took too long to read. Refresh to retry.",
   planChanged: "The repository changed after the preview. Preview the action again.",
+  staleDiff: "The selected diff changed. Refresh and select the lines again.",
   conflict: "Another Git operation is in progress. Resolve or abort it first.",
   stateUnavailable: "The local operation journal is unavailable. Try again.",
   unavailable: "The Git operation could not be completed. Check access and try again.",

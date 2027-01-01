@@ -278,7 +278,7 @@ export function HistoryGraph({ repository }: { repository: RepositoryView }) {
     setFilter({
       query: String(data.get("query") ?? "").trim(),
       author: String(data.get("author") ?? "").trim(),
-      path: String(data.get("path") ?? "").trim(),
+      path: String(data.get("path") ?? ""),
       tip: String(data.get("tip") ?? "") || null,
       since: day(data.get("since"), false),
       until: day(data.get("until"), true),

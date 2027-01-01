@@ -104,17 +104,13 @@ function RepositorySummary({ repository, onSwitchWorktree }: {
   );
 }
 
-function RepositoryWorkspace({ repository, onSwitchWorktree, onRepositoryChanged }: {
+function RepositoryWorkspace({ repository, revision, onSwitchWorktree, onRepositoryChanged }: {
   repository: RepositoryView;
+  revision: number;
   onSwitchWorktree: (path: string) => Promise<void>;
   onRepositoryChanged: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<WorkspaceTab>("history");
-  const [revision, setRevision] = useState(0);
-  const changed = useCallback(async () => {
-    setRevision((value) => value + 1);
-    await onRepositoryChanged();
-  }, [onRepositoryChanged]);
   return (
     <>
       <nav className="repository-tabs" aria-label="Repository views">
@@ -125,18 +121,18 @@ function RepositoryWorkspace({ repository, onSwitchWorktree, onRepositoryChanged
         ))}
       </nav>
       {tab === "changes" && (
-        <ChangesView repository={repository} revision={revision} onChanged={changed}
+        <ChangesView repository={repository} revision={revision} onChanged={onRepositoryChanged}
           onOpenConflicts={() => setTab("conflicts")} />
       )}
       {tab === "history" && <HistoryGraph repository={repository} />}
       {tab === "conflicts" && (
-        <ConflictsView repository={repository} revision={revision} onChanged={changed} />
+        <ConflictsView repository={repository} revision={revision} onChanged={onRepositoryChanged} />
       )}
       {tab === "operations" && (
-        <HistoryOpsView repository={repository} revision={revision} onChanged={changed} />
+        <HistoryOpsView repository={repository} revision={revision} onChanged={onRepositoryChanged} />
       )}
       {tab === "advanced" && (
-        <AdvancedGitView repository={repository} revision={revision} onChanged={changed} />
+        <AdvancedGitView repository={repository} revision={revision} onChanged={onRepositoryChanged} />
       )}
       {tab === "overview" && (
         <RepositorySummary repository={repository} onSwitchWorktree={onSwitchWorktree} />
@@ -147,6 +143,7 @@ function RepositoryWorkspace({ repository, onSwitchWorktree, onRepositoryChanged
 
 function Workspace() {
   const [repository, setRepository] = useState<RepositoryView | null>(null);
+  const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState<"open" | "refresh" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
@@ -176,6 +173,7 @@ function Workspace() {
     try {
       const refreshed = await workspaceBridge.refresh(handle);
       setRepository((current) => current?.handle === handle ? refreshed : current);
+      setRevision((value) => value + 1);
     } catch (failure) {
       setError(describeError(failure));
     } finally {
@@ -196,6 +194,7 @@ function Workspace() {
   const refreshQuietly = useCallback(async () => {
     const current = repository;
     if (!current) return;
+    setRevision((value) => value + 1);
     try {
       const refreshed = await workspaceBridge.refresh(current.handle);
       setRepository((latest) => latest?.handle === refreshed.handle ? refreshed : latest);
@@ -205,15 +204,17 @@ function Workspace() {
   }, [repository]);
 
   const switchWorktree = useCallback(async (path: string) => {
+    if (!repository || pending.current) return;
+    pending.current = true;
     setBusy("refresh");
     setError(null);
     try {
-      if (!repository) return;
       const bound = await workflowsBridge.bindPath(repository.handle, path);
       setRepository(bound);
     } catch (failure) {
       setError(describeError(failure));
     } finally {
+      pending.current = false;
       setBusy(null);
     }
   }, [repository]);
@@ -276,7 +277,7 @@ function Workspace() {
         <main aria-busy={busy !== null} className={repository ? "repository" : "repository empty"}>
           {error && <p role="alert" className="error">{error}</p>}
           {repository ? (
-            <RepositoryWorkspace key={repository.handle} repository={repository}
+            <RepositoryWorkspace key={repository.handle} repository={repository} revision={revision}
               onSwitchWorktree={switchWorktree} onRepositoryChanged={refreshQuietly} />
           ) : (
             <section className="welcome">

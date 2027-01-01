@@ -23,6 +23,7 @@ struct Fixture {
     saved_home: Option<OsString>,
     saved_userprofile: Option<OsString>,
     saved_xdg_config_home: Option<OsString>,
+    saved_git_config_global: Option<OsString>,
 }
 
 impl Fixture {
@@ -36,9 +37,11 @@ impl Fixture {
         let saved_home = env::var_os("HOME");
         let saved_userprofile = env::var_os("USERPROFILE");
         let saved_xdg_config_home = env::var_os("XDG_CONFIG_HOME");
+        let saved_git_config_global = env::var_os("GIT_CONFIG_GLOBAL");
         restore_var("HOME", home.path());
         restore_var("USERPROFILE", home.path());
         restore_var("XDG_CONFIG_HOME", home.path().join(".config"));
+        restore_saved("GIT_CONFIG_GLOBAL", &None);
 
         let repository = temp.path().join("repo with space");
         fs::create_dir(&repository).expect("repository directory");
@@ -50,6 +53,7 @@ impl Fixture {
             saved_home,
             saved_userprofile,
             saved_xdg_config_home,
+            saved_git_config_global,
         };
         fixture.run(&["init", "--initial-branch=main", "--template="]);
         fixture.run(&["config", "core.autocrlf", "false"]);
@@ -178,6 +182,7 @@ impl Drop for Fixture {
         restore_saved("HOME", &self.saved_home);
         restore_saved("USERPROFILE", &self.saved_userprofile);
         restore_saved("XDG_CONFIG_HOME", &self.saved_xdg_config_home);
+        restore_saved("GIT_CONFIG_GLOBAL", &self.saved_git_config_global);
     }
 }
 

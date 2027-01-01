@@ -12,6 +12,7 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
     const testWindow = window as typeof window & {
       __TAURI_INTERNALS__: { invoke: (command: string, args: Record<string, unknown>) => Promise<unknown> };
       workflowCalls: typeof calls;
+      externalChange: () => void;
     };
     testWindow.workflowCalls = calls;
 
@@ -117,6 +118,11 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
       },
     };
 
+    let diffDigest = "initial-diff";
+    testWindow.externalChange = () => {
+      state.untracked.push("external.txt");
+      diffDigest = "replacement-diff";
+    };
     const diffViews: Record<string, unknown> = {
       "src/app.ts": {
         path: "src/app.ts", staged: false, binary: false, large: false,
@@ -184,11 +190,13 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
           case "workspace_diff": {
             const view = diffViews[String(args.path)];
             if (!view) throw { code: "readFailed" };
-            return { ...(view as object), staged: args.staged };
+            return { ...(view as object), staged: args.staged, digest: diffDigest };
           }
-          case "workspace_stage_selection":
+          case "workspace_stage_selection": {
+            const selection = args.selection as { diffDigest: string; lines: Record<string, number[]> };
+            if (selection.diffDigest !== diffDigest) throw { code: "staleDiff" };
             return previewOrApply(args, "desktop.stage-selection", String(args.path),
-              { path: args.path, unstage: args.unstage, hunks: Object.keys(args.selection as object).length },
+              { path: args.path, unstage: args.unstage, hunks: Object.keys(selection.lines).length },
               () => {
                 const path = String(args.path);
                 if (args.unstage) {
@@ -204,6 +212,7 @@ async function openWorkflows(page: Page, options: WorkflowOptions = {}) {
                 }
                 return state.operation;
               });
+          }
           case "workspace_stage_file":
             return previewOrApply(args, args.staged ? "desktop.unstage-file" : "desktop.stage-file", String(args.path),
               { path: args.path, staged: args.staged },
@@ -394,6 +403,30 @@ async function approve(page: Page) {
   await page.getByRole("button", { name: "Approve and apply" }).click();
 }
 
+test("refresh reloads external edits in Changes and rejects selection from the previous diff", async ({ page }) => {
+  await openWorkflows(page);
+  await page.getByRole("button", { name: "Changes" }).click();
+  await page.getByRole("button", { name: /^src\/app\.ts/ }).click();
+  await page.getByLabel("Add line 1 of hunk 1").check();
+  await page.evaluate(() => (window as typeof window & { externalChange: () => void }).externalChange());
+  await page.getByRole("button", { name: "Stage selection (1)" }).click();
+  await expect(page.getByRole("alert")).toContainText("Refresh and select the lines again");
+  await expect(page.getByRole("button", { name: "Approve and apply" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("external.txt")).toBeVisible();
+  await expect(page.getByLabel("Add line 1 of hunk 1")).not.toBeChecked();
+  await page.getByLabel("Add line 1 of hunk 1").check();
+  await page.getByRole("button", { name: "Stage selection (1)" }).click();
+  await approve(page);
+  const calls = await callsFor(page, "workspace_stage_selection");
+  expect(calls.map(({ args }) => args.selection)).toEqual([
+    { lines: { "0": [0] }, diffDigest: "initial-diff" },
+    { lines: { "0": [0] }, diffDigest: "replacement-diff" },
+    { lines: { "0": [0] }, diffDigest: "replacement-diff" },
+  ]);
+});
+
 test("editing journey stages lines, handles binary and large files, signs commits and verifies undo/redo", async ({ page }) => {
   await openWorkflows(page);
   await page.getByRole("button", { name: "Changes" }).click();
@@ -413,7 +446,8 @@ test("editing journey stages lines, handles binary and large files, signs commit
   await expect(page.getByRole("status").filter({ hasText: "Change applied." })).toBeVisible();
   const stageCalls = await callsFor(page, "workspace_stage_selection");
   expect(stageCalls).toHaveLength(2);
-  expect(stageCalls[0]?.args.selection).toEqual({ "0": [0] });
+  expect(stageCalls[0]?.args.selection).toEqual({ lines: { "0": [0] }, diffDigest: "initial-diff" });
+  expect(stageCalls[1]?.args.selection).toEqual(stageCalls[0]?.args.selection);
   expect(typeof stageCalls[1]?.args.approval).toBe("string");
   await expect(page.getByRole("region", { name: "Staged changes", exact: true })).toContainText("src/app.ts");
 
@@ -524,12 +558,14 @@ test("history operations cover blame, renames, pick/revert, stashes, tags, remot
   await expect(page.getByRole("heading", { name: "History operations" })).toBeVisible();
 
   // Blame and rename-aware file history.
-  await page.getByLabel("File path for blame and history").fill("src/app.ts");
+  await page.getByLabel("File path for blame and history").fill(" src/app.ts ");
   await page.getByRole("button", { name: "Show blame" }).click();
   await expect(page.getByRole("region", { name: "Blame result" })).toContainText("const value = 1;");
   await page.getByRole("button", { name: "Show file history" }).click();
   await expect(page.getByRole("region", { name: "File history result" })).toContainText("Rename file");
   await expect(page.getByRole("region", { name: "File history result" })).toContainText("renamed from old.ts");
+  expect((await callsFor(page, "workspace_blame"))[0]?.args.path).toBe(" src/app.ts ");
+  expect((await callsFor(page, "workspace_file_history"))[0]?.args.path).toBe(" src/app.ts ");
 
   // Cherry-pick and revert previews.
   await page.getByLabel("Commit to cherry-pick or revert").selectOption({ index: 1 });

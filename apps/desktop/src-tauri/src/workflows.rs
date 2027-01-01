@@ -875,6 +875,7 @@ async fn build_stage_selection(
     path: String,
     unstage: bool,
     selection: Selection,
+    diff_digest: &str,
 ) -> Result<PlanRequest, BridgeError> {
     validate_relative_path(&path).map_err(git_error)?;
     let context = ctx
@@ -882,6 +883,9 @@ async fn build_stage_selection(
         .diff_context(&ctx.location, &path, unstage, &ctx.cancel)
         .await
         .map_err(git_error)?;
+    if context.digest != diff_digest {
+        return Err(BridgeError::StaleDiff);
+    }
     if context.binary {
         return Err(BridgeError::BinaryDiff);
     }
@@ -955,6 +959,13 @@ async fn build_stage_selection(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StageSelectionInput {
+    lines: BTreeMap<String, Vec<usize>>,
+    diff_digest: String,
+}
+
 #[tauri::command]
 pub(crate) async fn workspace_stage_selection(
     window: WebviewWindow,
@@ -962,13 +973,13 @@ pub(crate) async fn workspace_stage_selection(
     handle: String,
     path: String,
     unstage: bool,
-    selection: BTreeMap<String, Vec<usize>>,
+    selection: StageSelectionInput,
     approval: Option<String>,
 ) -> Result<ActionResponse, BridgeError> {
     let ctx = context(&repositories, &window, &handle)?;
     let (_lock, storage) = begin_mutation(&ctx, &approval)?;
-    let selection = parse_selection(selection)?;
-    let request = build_stage_selection(&ctx, path, unstage, selection).await?;
+    let lines = parse_selection(selection.lines)?;
+    let request = build_stage_selection(&ctx, path, unstage, lines, &selection.diff_digest).await?;
     finish_action(&ctx, storage, approval, request).await
 }
 
@@ -2167,10 +2178,22 @@ mod tests {
         fixture.write("other.txt", b"changed\n");
         stage_all(&ctx, "other.txt").await;
 
-        let selection = line_selection(&[("0", &[4])]);
-        let request = build_stage_selection(&ctx, "file.txt".into(), false, selection.clone())
+        let displayed = ctx
+            .git
+            .diff_context(&ctx.location, "file.txt", false, &ctx.cancel)
             .await
-            .expect("build partial stage");
+            .expect("displayed unstaged diff")
+            .view();
+        let selection = line_selection(&[("0", &[4])]);
+        let request = build_stage_selection(
+            &ctx,
+            "file.txt".into(),
+            false,
+            selection.clone(),
+            &displayed.digest,
+        )
+        .await
+        .expect("build partial stage");
         let response = preview(&ctx, request).await;
         assert!(response.preview && !response.applied);
         assert_eq!(
@@ -2178,9 +2201,10 @@ mod tests {
             "other.txt"
         );
 
-        let request = build_stage_selection(&ctx, "file.txt".into(), false, selection)
-            .await
-            .expect("rebuild partial stage");
+        let request =
+            build_stage_selection(&ctx, "file.txt".into(), false, selection, &displayed.digest)
+                .await
+                .expect("rebuild partial stage");
         let applied = approve(&ctx, request, response.binding_digest)
             .await
             .expect("apply partial stage");
@@ -2211,14 +2235,25 @@ mod tests {
                 .copied()
                 .collect();
         let unstage_selection = line_selection(&[("0", &changed)]);
-        let request =
-            build_stage_selection(&ctx, "file.txt".into(), true, unstage_selection.clone())
-                .await
-                .expect("build unstage selection");
+        let request = build_stage_selection(
+            &ctx,
+            "file.txt".into(),
+            true,
+            unstage_selection.clone(),
+            &staged_context.digest,
+        )
+        .await
+        .expect("build unstage selection");
         let token = preview(&ctx, request).await;
-        let request = build_stage_selection(&ctx, "file.txt".into(), true, unstage_selection)
-            .await
-            .expect("unstage selection request");
+        let request = build_stage_selection(
+            &ctx,
+            "file.txt".into(),
+            true,
+            unstage_selection,
+            &staged_context.digest,
+        )
+        .await
+        .expect("unstage selection request");
         approve(&ctx, request, token.binding_digest)
             .await
             .expect("unstage selection");
@@ -2230,11 +2265,29 @@ mod tests {
         assert!(unstaged_diff.contains("+BETA"));
         assert!(unstaged_diff.contains("+new"));
 
+        // Positional indexes from the displayed patch must not select replacement text.
+        fixture.write("file.txt", b"alpha\nBETA\ngamma\nreplacement\ndelta\n");
+        let before_preview = build_stage_selection(
+            &ctx,
+            "file.txt".into(),
+            false,
+            line_selection(&[("0", &[4])]),
+            &displayed.digest,
+        )
+        .await;
+        assert!(matches!(before_preview, Err(BridgeError::StaleDiff)));
+        assert_eq!(
+            fixture.git(&["diff", "--cached", "--name-only"]),
+            "other.txt"
+        );
+        fixture.write("file.txt", b"alpha\nBETA\ngamma\nnew\ndelta\n");
+
         // A stale patch is rejected in the effect when the file changes after preview.
         let selection = line_selection(&[("0", &[4])]);
-        let stale_request = build_stage_selection(&ctx, "file.txt".into(), false, selection)
-            .await
-            .expect("stale preview request");
+        let stale_request =
+            build_stage_selection(&ctx, "file.txt".into(), false, selection, &displayed.digest)
+                .await
+                .expect("stale preview request");
         let stale_token = preview(&ctx, stale_request).await;
         // Rebuild once to get the payload captured by the preview, then mutate context.
         let stale_request = build_stage_selection(
@@ -2242,6 +2295,7 @@ mod tests {
             "file.txt".into(),
             false,
             line_selection(&[("0", &[4])]),
+            &displayed.digest,
         )
         .await
         .expect("stale request clone");
@@ -2259,11 +2313,18 @@ mod tests {
             "other.txt"
         );
 
+        let changed = ctx
+            .git
+            .diff_context(&ctx.location, "file.txt", false, &ctx.cancel)
+            .await
+            .expect("refreshed diff")
+            .view();
         let unknown = build_stage_selection(
             &ctx,
             "file.txt".into(),
             false,
             line_selection(&[("9", &[0])]),
+            &changed.digest,
         )
         .await;
         assert!(matches!(unknown, Err(BridgeError::InvalidInput)));
@@ -2290,6 +2351,7 @@ mod tests {
             "binary.bin".into(),
             false,
             line_selection(&[("0", &[0])]),
+            &view.digest,
         )
         .await;
         assert!(matches!(binary_selection, Err(BridgeError::BinaryDiff)));
@@ -2317,6 +2379,7 @@ mod tests {
             "large.txt".into(),
             false,
             line_selection(&[("0", &[0])]),
+            &view.digest,
         )
         .await;
         assert!(matches!(large_selection, Err(BridgeError::LargeDiff)));

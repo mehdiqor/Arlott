@@ -7,6 +7,30 @@ use arlott_git::{HookError, HookFinding, HookScope, HookSeverity, WorktreeError}
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
+// Report writers pass complete UTF-8 strings. Escape controls at the text boundary
+// so paths, messages, and forwarded hook output use the same policy.
+struct PlainText<W>(W);
+
+impl<W: Write> Write for PlainText<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+        let mut start = 0;
+        for (index, character) in text.char_indices() {
+            if character.is_control() && !matches!(character, '\n' | '\t') {
+                self.0.write_all(&bytes[start..index])?;
+                write!(self.0, "{}", character.escape_default())?;
+                start = index + character.len_utf8();
+            }
+        }
+        self.0.write_all(&bytes[start..])?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 pub(super) struct Diagnostic {
     exit: u8,
     key: &'static str,
@@ -753,10 +777,14 @@ impl Report {
             writeln!(io::stdout().lock(), "{}", self.json())?;
         }
         if let Self::Error { diagnostic, .. } = self {
-            return writeln!(io::stderr().lock(), "{}", diagnostic.message.trim_end());
+            return writeln!(
+                PlainText(io::stderr().lock()),
+                "{}",
+                diagnostic.message.trim_end()
+            );
         }
         if !as_json {
-            self.write_text(&mut io::stdout().lock())?;
+            self.write_text(&mut PlainText(io::stdout().lock()))?;
         }
         Ok(())
     }

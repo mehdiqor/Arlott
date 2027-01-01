@@ -54,6 +54,7 @@ pub struct FileDiffView {
     pub binary: bool,
     pub large: bool,
     pub hunks: Vec<DiffHunk>,
+    pub digest: String,
     pub index_oid: Option<String>,
     pub base_oid: Option<String>,
     pub mode: Option<u32>,
@@ -85,6 +86,7 @@ impl DiffContext {
                 .iter()
                 .map(arlott_application::changes::Hunk::to_view)
                 .collect(),
+            digest: self.digest.clone(),
             index_oid: self.index_oid.clone(),
             base_oid: self.base_oid.clone(),
             mode: self.mode,

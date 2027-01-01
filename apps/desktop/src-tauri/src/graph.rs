@@ -3,8 +3,7 @@ use arlott_application::{
     git::ObjectId,
     graph::{
         Commit, Continuation, EdgeKind, GraphIndex, Lane, LocateError, Page, PinnedHistory,
-        SNAPSHOT_MEMORY_BUDGET, filter_memory_bytes, history_memory_bytes,
-        object_set_memory_bytes,
+        SNAPSHOT_MEMORY_BUDGET, filter_memory_bytes, history_memory_bytes, object_set_memory_bytes,
     },
 };
 use arlott_git::{CancellationToken, Git, GitError, ProcessError};
@@ -635,7 +634,9 @@ pub(crate) async fn graph_open(
             .map_err(git_error)?,
         )
     };
-    let id_bytes = commits.first().map_or(40, |commit| commit.id.as_str().len());
+    let id_bytes = commits
+        .first()
+        .map_or(40, |commit| commit.id.as_str().len());
     let paths_bytes = paths
         .as_ref()
         .map_or(0, |ids| object_set_memory_bytes(ids.len(), id_bytes));
@@ -856,9 +857,7 @@ mod tests {
         let parent_right = CancellationToken::new();
 
         let (_, reservation) = left.begin(1, &parent_left).unwrap();
-        let opened = left
-            .publish(1, fixture_index(), reservation)
-            .unwrap();
+        let opened = left.publish(1, fixture_index(), reservation).unwrap();
         let snapshot = opened.snapshot.clone();
         assert_eq!(memory.used(), index_bytes);
 
@@ -880,15 +879,10 @@ mod tests {
 
         let (_, reservation) = left.begin(2, &parent_left).unwrap();
         assert_eq!(memory.used(), SNAPSHOT_MEMORY_BUDGET);
-        let refreshed = left
-            .publish(2, fixture_index(), reservation)
-            .unwrap();
+        let refreshed = left.publish(2, fixture_index(), reservation).unwrap();
         assert_ne!(refreshed.snapshot, snapshot);
         assert_eq!(memory.used(), index_bytes);
-        assert!(matches!(
-            left.read(&snapshot),
-            Err(BridgeError::StaleGraph)
-        ));
+        assert!(matches!(left.read(&snapshot), Err(BridgeError::StaleGraph)));
         assert_eq!(left.read(&refreshed.snapshot).unwrap().0.len(), 4);
 
         left.cancel(2);
@@ -928,7 +922,9 @@ mod tests {
             Err(BridgeError::StaleGraph)
         ));
         assert_eq!(memory.used(), SNAPSHOT_MEMORY_BUDGET);
-        second.publish(1, fixture_index(), second_reservation).unwrap();
+        second
+            .publish(1, fixture_index(), second_reservation)
+            .unwrap();
         assert_eq!(memory.used(), fixture_index().estimated_bytes());
         drop(second);
         drop(first);
