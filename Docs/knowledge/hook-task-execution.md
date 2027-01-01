@@ -57,3 +57,10 @@ The CLI trust-denial test accepts exit 4 when the OS protected store denies a mi
 ## Revisit when
 
 T11/T12 closure adds workflow or non-CLI automation integration, new hook events or task configuration fields are introduced, the trust store or manifest contract changes, or hosted Windows/Linux evidence is required for the new fixtures. Revisit the T13 dispatcher-checkpoint assumption if T12's dispatcher protocol changes.
+
+
+## Windows lint checkpoint
+
+D21 originated in the non-Unix implementation of the chained-hook file check. It returned false for a non-file and a literal true for a file. Windows target Clippy rejected the resulting `needless_bool` under strict linting. The function now uses the regular-file predicate directly for non-Unix targets. Unix still requires a regular file with at least one execute permission bit.
+
+On macOS the Windows GNU target passes `cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets --all-features --locked -- -D warnings` with `LIBSQLITE3_SYS_USE_PKG_CONFIG=1 PKG_CONFIG_ALLOW_CROSS=1` for Rust-only analysis. This cross-check does not link or run a Windows executable. The native Windows job runs with the usual bundled SQLite build. Release impact for the lint fix is none.
